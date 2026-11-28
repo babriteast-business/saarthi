@@ -14,7 +14,7 @@ let motion = store.get("motion", sysReduce ? "reduced" : "full");
 
 // ---------------- state machine ----------------
 const STATES = {
-  idle: { label: "Standing by", sub: "Tap the mic or Space, then speak" },
+  idle: { label: "Standing by", sub: /Android|iPhone|iPad/i.test(navigator.userAgent) ? "Tap the mic, then speak" : "Tap the mic or Space, then speak" },
   listening: { label: "Listening", sub: "Speak now · I stop when you pause" },
   thinking: { label: "Thinking", sub: "Working on it" },
   speaking: { label: "Speaking", sub: "Press Esc to stop" },
@@ -609,7 +609,10 @@ async function startListening() {
   try { rec.start(); } catch { setState("error", "Couldn't start the mic. Refresh the page and try again."); return; }
   startVisualiser();
 }
+const TOUCH = matchMedia("(pointer: coarse)").matches || /Android|iPhone|iPad/i.test(navigator.userAgent);
+if (TOUCH && $("#q")) $("#q").placeholder = "Ask SAARTHI anything…";
 async function startVisualiser() { // the wheel reacts to your voice; failure here doesn't stop listening
+  if (TOUCH) return; // phones can't share the mic between speech recognition and the visualiser
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     const ac = new (window.AudioContext || window.webkitAudioContext)();
@@ -733,7 +736,8 @@ loadServerVoices();
 checkBrain().then((on) => {
   const n = new Date(new Date().toLocaleString("en-US", { timeZone: TZ })).getHours();
   const hello = n < 12 ? "Good morning" : n < 17 ? "Good afternoon" : "Good evening";
-  say("sa", on ? `${hello}. SAARTHI online. Tap <b>Space</b> or the mic to talk, type below, or press <b>Ctrl+K</b> for commands.`
+  say("sa", on ? (TOUCH ? `${hello}. SAARTHI online. Tap the mic to talk or type below. Got a suspicious message? Tap <b>Kavach</b> below, or share it to SAARTHI from any app.`
+      : `${hello}. SAARTHI online. Tap <b>Space</b> or the mic to talk, type below, or press <b>Ctrl+K</b> for commands.`)
     : `${hello}. My brain is offline, so I'm running local skills only: notes, open and search. Start the server to bring me fully online.`);
 });
 log("Console started", "local");
