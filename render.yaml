@@ -13,6 +13,10 @@ services:
         sync: false
       - key: SAARTHI_PASSCODE
         sync: false
+      - key: AZURE_SPEECH_KEY
+        sync: false
+      - key: AZURE_SPEECH_REGION
+        value: centralindia
       - key: MODELS
         value: openrouter/free,auto
       - key: OWNER_NAME

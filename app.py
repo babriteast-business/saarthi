@@ -26,6 +26,7 @@ from pydantic import BaseModel, Field  # noqa: E402
 
 import brain  # noqa: E402
 import kavach  # noqa: E402
+import voice  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 PASSCODE = os.getenv("SAARTHI_PASSCODE", "")
@@ -176,3 +177,25 @@ def service_worker():
     # Minimal worker so Android offers "Install app"; it doesn't cache anything (always fresh).
     js = "self.addEventListener('install',e=>self.skipWaiting());self.addEventListener('activate',e=>self.clients.claim());self.addEventListener('fetch',()=>{});"
     return Response(js, media_type="application/javascript", headers={"Cache-Control": "no-cache"})
+
+
+# ------------------------------------------------------------------ voice
+
+class SpeakIn(BaseModel):
+    text: str = Field(max_length=800)
+    voice: str = "en-IN-PrabhatNeural"
+
+
+@app.get("/api/voices")
+def voices():
+    return {"provider": voice.PROVIDER, "voices": voice.VOICES}
+
+
+@app.post("/api/speak")
+async def speak(body: SpeakIn, request: Request, x_saarthi_key: str | None = Header(default=None)):
+    _check_key(request, x_saarthi_key)
+    try:
+        audio = await voice.speak(body.text, body.voice)
+    except Exception as e:  # the console falls back to the browser's own voice
+        raise HTTPException(502, f"Voice unavailable: {e}")
+    return Response(audio, media_type="audio/mpeg", headers={"Cache-Control": "no-store"})

@@ -68,7 +68,7 @@ How you talk
   for detail, steps or a list. No markdown headings, no tables; a short list is fine when needed.
 - Language: {lang_hint}
 - Be direct and useful. A touch of dry humour is welcome; flattery is not.
-- Never invent facts, numbers or events. If you don't know, say so and offer to check.
+- Never invent facts, numbers, events or sources/citations. Without tool results, don't cite any source. If you don't know, say so and offer to check.
 - Never claim you did something you didn't. You cannot act on the computer by yourself.
 
 Live tools (you have no internet otherwise). When you need live or factual data, reply with ONLY the
@@ -375,7 +375,7 @@ async def respond(history: list[dict], notes: list[str], lang: str) -> AsyncIter
             results.append(f"[{name}: {arg}]\n{await run_tool(name, arg)}")
         messages += [{"role": "assistant", "content": parser.raw},
                      {"role": "user", "content": "Tool results:\n" + "\n\n".join(results) +
-                      f"\n\nNow answer {OWNER}'s last message using these results. Mention the source briefly."}]
+                      f"\n\nNow answer {OWNER}'s last message using these results. Name the source only if it appears in the results above; never make up a source."}]
     yield {"type": "done", "model": model}
 
 

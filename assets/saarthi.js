@@ -224,54 +224,92 @@ function setLang(l) {
 }
 $$(".seg [data-lang]").forEach((b) => (b.onclick = () => setLang(b.dataset.lang)));
 
-// ---------------- voice out: a male Indian voice by default, speaking sentence by sentence ----------------
+// ---------------- voice out ----------------
+// SAARTHI's own voices are neural voices made on the server (male Prabhat for Hinglish by default),
+// so they sound the same in every browser. Browser voices remain as an offline fallback.
 const SCRIPT = (t) => /[଀-୿]/.test(t) ? "or" : /[ऀ-ॿ]/.test(t) ? "hi" : "en";
-// Preferred male voices, best first. Edge ships "Natural" neural voices (Prabhat, Madhur) online.
-const MALE = /prabhat|madhur|ravi|hemant|aarav|kunal|arjun|sukant|rehaan|male/i;
-const FEMALE = /neerja|swara|heera|kalpana|ananya|aashi|kavya|subhasini|female|zira|aria|jenny/i;
+const MALE = /\b(male|prabhat|madhur|ravi|hemant|sukant|david|mark)\b/i;
+const FEMALE = /\b(female|neerja|swara|heera|kalpana|subhasini|zira)\b/i;
+let serverVoices = []; // from /api/voices
 function voices() { return speechSynthesis?.getVoices?.() || []; }
-function bestVoice(prefix) {
-  const vs = voices().filter((v) => v.lang.replace("_", "-").startsWith(prefix));
-  const score = (v) => (MALE.test(v.name) ? 4 : FEMALE.test(v.name) ? 0 : 2) + (/natural|online|neural/i.test(v.name) ? 2 : 0);
-  return vs.sort((a, b) => score(b) - score(a))[0] || null;
+function browserVoice(text) {
+  const vs = voices(), sc = SCRIPT(text), want = sc === "or" ? "or" : sc === "hi" ? "hi" : "en-IN";
+  const pool = vs.filter((v) => v.lang.replace("_", "-").startsWith(want));
+  const score = (v) => (FEMALE.test(v.name) ? 0 : MALE.test(v.name) ? 4 : 2) + (/natural|online|neural/i.test(v.name) ? 2 : 0);
+  const chosen = vs.find((v) => "web:" + v.name === store.get("voice", ""));
+  if (chosen && sc === "en") return chosen;
+  return pool.sort((x, y) => score(y) - score(x))[0] || (sc === "en" ? vs.find((v) => v.lang.startsWith("en")) : null) || null;
 }
-function pickVoice(text) {
-  const sc = SCRIPT(text);
-  if (sc === "or") return bestVoice("or");
-  if (sc === "hi") return bestVoice("hi");
-  const chosen = voices().find((v) => v.name === store.get("voice", ""));
-  return chosen || bestVoice("en-IN") || bestVoice("en");
+function serverVoiceFor(text) { // keep the chosen gender, switch language by script
+  const sel = store.get("voice", "srv:en-IN-PrabhatNeural");
+  if (!sel.startsWith("srv:") || !serverVoices.length) return null;
+  const chosen = serverVoices.find((v) => "srv:" + v.id === sel) || serverVoices[0];
+  const prefix = { or: "or-IN", hi: "hi-IN", en: "en-IN" }[SCRIPT(text)];
+  return serverVoices.find((v) => v.id.startsWith(prefix) && v.gender === chosen.gender)?.id || chosen.id;
 }
 function fillVoices() {
   const sel = $("#voice-pick"); if (!sel) return;
-  const vs = voices().filter((v) => /^(en|hi|or)/.test(v.lang));
-  if (!vs.length) { sel.innerHTML = `<option>Browser voices loading…</option>`; return; }
-  const cur = pickVoice("hello");
-  sel.innerHTML = vs.sort((a, b) => a.lang.localeCompare(b.lang) || a.name.localeCompare(b.name))
-    .map((v) => `<option value="${esc(v.name)}" ${cur && v.name === cur.name ? "selected" : ""}>${esc(v.name.replace(/^Microsoft /, "").replace(/ - .*$/, ""))} · ${esc(v.lang)}${MALE.test(v.name) ? " · male" : FEMALE.test(v.name) ? " · female" : ""}</option>`).join("");
+  const cur = store.get("voice", serverVoices.length ? "srv:en-IN-PrabhatNeural" : "");
+  const web = voices().filter((v) => /^(en|hi|or)/.test(v.lang));
+  const srv = serverVoices.map((v) => `<option value="srv:${esc(v.id)}">${esc(v.name)} · ${esc(v.gender)} · ${esc(v.use)}</option>`).join("");
+  const br = web.map((v) => `<option value="web:${esc(v.name)}">${esc(v.name.replace(/^Microsoft /, "").replace(/ - .*$/, ""))} · ${esc(v.lang)}</option>`).join("");
+  sel.innerHTML = (srv ? `<optgroup label="SAARTHI voices (natural)">${srv}</optgroup>` : "") + (br ? `<optgroup label="Browser voices (offline)">${br}</optgroup>` : "") || `<option>Loading voices…</option>`;
+  if ([...sel.options].some((o) => o.value === cur)) sel.value = cur;
 }
-if ("speechSynthesis" in window) { speechSynthesis.onvoiceschanged = fillVoices; setTimeout(fillVoices, 300); }
-$("#voice-pick")?.addEventListener("change", (e) => { store.set("voice", e.target.value); log("Changed voice", "local", e.target.value); });
+async function loadServerVoices() {
+  try { const r = await fetch("/api/voices"); if (r.ok) { serverVoices = (await r.json()).voices || []; if (!store.get("voice", "")) store.set("voice", "srv:en-IN-PrabhatNeural"); } } catch { /* offline: browser voices */ }
+  fillVoices();
+}
+if ("speechSynthesis" in window) speechSynthesis.onvoiceschanged = fillVoices;
+$("#voice-pick")?.addEventListener("change", (e) => { store.set("voice", e.target.value); log("Changed voice", "local", e.target.selectedOptions[0]?.text); });
 $("#voice-test")?.addEventListener("click", () => { stopSpeaking(); speakPart("Namaste Babrit, main SAARTHI hoon. Aaj ka din kaisa chal raha hai?"); });
-const speech = { queue: 0, warned: false };
+
+// Sentences are fetched in parallel but always played in order.
+const speech = { queue: 0, warned: false, chain: Promise.resolve(), gen: 0, audio: null, fellBack: false };
+function speakBrowser(text, gen) {
+  return new Promise((done) => {
+    if (gen !== speech.gen || !("speechSynthesis" in window)) return done();
+    const v = browserVoice(text);
+    if (!v && SCRIPT(text) !== "en") {
+      if (!speech.warned) { speech.warned = true; log(SCRIPT(text) === "or" ? "No Odia voice on this device" : "No Hindi voice on this device", "local"); }
+      return done();
+    }
+    const u = new SpeechSynthesisUtterance(text);
+    if (v) { u.voice = v; u.lang = v.lang; }
+    u.rate = 1.03; u.pitch = 0.95;
+    u.onend = u.onerror = () => done();
+    speechSynthesis.speak(u);
+  });
+}
+function playBlob(blob, gen) {
+  return new Promise((done) => {
+    if (gen !== speech.gen) return done();
+    const url = URL.createObjectURL(blob), a = new Audio(url);
+    speech.audio = a;
+    a.onended = a.onerror = () => { URL.revokeObjectURL(url); speech.audio = null; done(); };
+    a.play().catch(() => done());
+  });
+}
 function speakPart(text) {
   text = text.replace(/<[^>]+>/g, "").replace(/[*_`#]/g, "").trim();
-  if (!text || !voiceOut || !("speechSynthesis" in window)) return;
-  const v = pickVoice(text);
-  if (!v && SCRIPT(text) !== "en") {
-    if (!speech.warned) { speech.warned = true; log(SCRIPT(text) === "or" ? "No Odia voice on this device" : "No Hindi voice on this device", "local", "Reply shown as text only"); }
-    return;
-  }
-  const u = new SpeechSynthesisUtterance(text);
-  if (v) { u.voice = v; u.lang = v.lang; }
-  u.rate = 1.03; u.pitch = 0.95;
+  if (!text || !voiceOut) return;
+  const gen = speech.gen, sv = serverVoiceFor(text);
+  const audio = sv ? fetch("/api/speak", { method: "POST", headers: { "content-type": "application/json", "x-saarthi-key": store.get("key", "") }, body: JSON.stringify({ text, voice: sv }) })
+    .then((r) => (r.ok ? r.blob() : null)).catch(() => null) : Promise.resolve(null);
   speech.queue++;
-  u.onstart = () => setState("speaking");
-  u.onend = u.onerror = () => { speech.queue = Math.max(0, speech.queue - 1); if (!speech.queue && !turn) setState("idle"); };
-  speechSynthesis.speak(u);
+  setState("speaking");
+  speech.chain = speech.chain.then(async () => {
+    const blob = await audio;
+    if (blob) await playBlob(blob, gen);
+    else {
+      if (sv && !speech.fellBack) { speech.fellBack = true; log("Natural voice unavailable, using browser voice", "local"); }
+      await speakBrowser(text, gen);
+    }
+    if (gen === speech.gen) { speech.queue = Math.max(0, speech.queue - 1); if (!speech.queue && !turn) setState("idle"); }
+  });
 }
 function speak(text) { speakPart(text); if (!speech.queue && !turn) setState("idle"); }
-function stopSpeaking() { speech.queue = 0; speechSynthesis?.cancel(); }
+function stopSpeaking() { speech.gen++; speech.queue = 0; speech.chain = Promise.resolve(); speech.audio?.pause(); speech.audio = null; speechSynthesis?.cancel(); }
 
 // tiny safe formatter for replies: escape first, then bold, inline code, bullet lists, line breaks
 function fmt(t) {
@@ -691,6 +729,7 @@ const sharedId = new URLSearchParams(location.search).get("kavach");
 if (sharedId) { window.history.replaceState(null, "", "/"); setTimeout(() => runKavach({ share_id: sharedId }), 900); }
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
 setLang(lang);
+loadServerVoices();
 checkBrain().then((on) => {
   const n = new Date(new Date().toLocaleString("en-US", { timeZone: TZ })).getHours();
   const hello = n < 12 ? "Good morning" : n < 17 ? "Good afternoon" : "Good evening";
