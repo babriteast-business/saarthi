@@ -14,8 +14,8 @@ let motion = store.get("motion", sysReduce ? "reduced" : "full");
 
 // ---------------- state machine ----------------
 const STATES = {
-  idle: { label: "Standing by", sub: "Press Space or the mic to talk" },
-  listening: { label: "Listening", sub: "Release Space when you're done" },
+  idle: { label: "Standing by", sub: "Tap the mic or Space, then speak" },
+  listening: { label: "Listening", sub: "Speak now · I stop when you pause" },
   thinking: { label: "Thinking", sub: "Working on it" },
   speaking: { label: "Speaking", sub: "Press Esc to stop" },
   error: { label: "Something went wrong", sub: "" },
@@ -216,7 +216,7 @@ $("#voice-out").onchange = (e) => { voiceOut = e.target.checked; store.set("voic
 let lang = store.get("lang", "hinglish");
 if (!["hinglish", "en-IN", "hi-IN", "or-IN"].includes(lang)) lang = "hinglish";
 // what the microphone listens for: Hinglish is best caught by the Hindi recogniser
-const MIC_LANG = { hinglish: "hi-IN", "en-IN": "en-IN", "hi-IN": "hi-IN", "or-IN": "or-IN" };
+let MIC_LANG = { hinglish: "hi-IN", "en-IN": "en-IN", "hi-IN": "hi-IN", "or-IN": "or-IN" };
 function setLang(l) {
   lang = l; store.set("lang", l);
   $$(".seg [data-lang]").forEach((b) => b.setAttribute("aria-checked", b.dataset.lang === l));
@@ -536,53 +536,66 @@ function unlockCard(question, after) {
 }
 $("#ask").addEventListener("submit", (e) => { e.preventDefault(); const v = $("#q").value; $("#q").value = ""; if (v.startsWith("/")) { openPalette(v.slice(1)); return; } ask(v); });
 
-// ---------------- voice in: hold Space or the mic ----------------
+// ---------------- voice in: tap the mic (or tap Space) to talk; it stops by itself when you pause ----------------
+// Holding Space still works as push-to-talk. The mic is only ever on while you're talking to SAARTHI.
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-let rec = null, stream = null, heard = "";
+let rec = null, stream = null, heard = "", holdTimer = 0, pressedAt = 0, manualStop = false;
+const MIC_ERRORS = {
+  "not-allowed": "Microphone blocked. Click the lock icon in the address bar → Microphone → Allow.",
+  "service-not-allowed": "Speech service blocked by the browser. Use Chrome or Edge.",
+  "audio-capture": "No microphone found. Check it's plugged in and selected in Windows sound settings.",
+  network: "Speech recognition needs the internet. Check your connection.",
+  "no-speech": "I didn't hear anything. Tap the mic and start speaking straight away.",
+  "language-not-supported": "This browser can't listen in that language. Switching to Hindi.",
+};
+function micChip(live) { $("#chip-mic i").className = live ? "live" : ""; $("#chip-mic em").textContent = live ? "Live" : "Off"; $("#mic").setAttribute("aria-pressed", String(live)); }
 async function startListening() {
   if (state === "listening") return;
+  if (!SR) { setState("error", "This browser can't transcribe speech. Use Chrome or Edge, or type."); return; }
   stopSpeaking(); if (turn) { turn.abort(); turn = null; }
-  setState("listening");
-  $("#mic").setAttribute("aria-pressed", "true");
-  $("#chip-mic i").className = "live"; $("#chip-mic em").textContent = "Live";
+  heard = ""; manualStop = false;
+  rec = new SR(); rec.lang = MIC_LANG[lang]; rec.interimResults = true; rec.continuous = false; rec.maxAlternatives = 1;
+  rec.onstart = () => { setState("listening", "Listening… speak now"); micChip(true); };
+  rec.onresult = (e) => { heard = [...e.results].map((r) => r[0].transcript).join(" "); $("#state-sub").textContent = heard.slice(-70) || "…"; };
+  rec.onerror = (e) => {
+    rec.failed = e.error;
+    if (e.error === "language-not-supported" && rec.lang !== "hi-IN") { MIC_LANG[lang] = "hi-IN"; }
+    if (e.error !== "aborted") log("Mic: " + e.error, "local");
+  };
+  rec.onend = () => {
+    const h = heard.trim(), err = rec?.failed; rec = null; micChip(false); stopVisualiser();
+    if (h) { ask(h); return; }
+    if (err && err !== "aborted") setState(err === "no-speech" ? "idle" : "error", MIC_ERRORS[err] || `Mic problem: ${err}`);
+    else setState("idle", manualStop ? "Stopped" : "I didn't catch that. Tap the mic and speak.");
+  };
+  try { rec.start(); } catch { setState("error", "Couldn't start the mic. Refresh the page and try again."); return; }
+  startVisualiser();
+}
+async function startVisualiser() { // the wheel reacts to your voice; failure here doesn't stop listening
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     const ac = new (window.AudioContext || window.webkitAudioContext)();
     analyser = ac.createAnalyser(); analyser.fftSize = 512; audioData = new Uint8Array(analyser.fftSize);
     ac.createMediaStreamSource(stream).connect(analyser);
-  } catch { setState("error", "Microphone blocked. Allow it in the address bar, or type instead."); stopMic(); return; }
-  if (SR) {
-    heard = "";
-    rec = new SR(); rec.lang = MIC_LANG[lang]; rec.interimResults = true; rec.continuous = true;
-    rec.onresult = (e) => { heard = [...e.results].map((r) => r[0].transcript).join(" "); $("#state-sub").textContent = heard.slice(-60) || "…"; };
-    rec.onerror = () => {};
-    try { rec.start(); } catch { /* already started */ }
-  } else {
-    $("#state-sub").textContent = "This browser can't transcribe speech. Use Chrome or Edge, or type.";
-  }
+  } catch { /* recognition shows its own error */ }
 }
-function stopMic() {
-  $("#mic").setAttribute("aria-pressed", "false");
-  $("#chip-mic i").className = ""; $("#chip-mic em").textContent = "Off";
-  stream?.getTracks().forEach((t) => t.stop()); stream = null; analyser = null;
-}
-function stopListening() {
-  if (state !== "listening") return;
-  stopMic();
-  if (rec) { rec.onend = () => { const h = heard.trim(); rec = null; h ? ask(h) : setState("idle", "I didn't catch that"); }; try { rec.stop(); } catch { rec.onend(); } }
-  else setState("idle");
-}
-$("#mic").addEventListener("pointerdown", (e) => { e.preventDefault(); startListening(); });
-$("#mic").addEventListener("pointerup", stopListening);
-$("#mic").addEventListener("pointerleave", () => { if (state === "listening") stopListening(); });
+function stopVisualiser() { stream?.getTracks().forEach((t) => t.stop()); stream = null; analyser = null; }
+function stopMic() { micChip(false); stopVisualiser(); }
+function stopListening() { if (rec) { manualStop = true; try { rec.stop(); } catch { /* ended */ } } }
+function toggleListening() { rec || state === "listening" ? stopListening() : startListening(); }
+$("#mic").addEventListener("click", (e) => { e.preventDefault(); toggleListening(); });
 addEventListener("keydown", (e) => {
-  const typing = /INPUT|TEXTAREA/.test(document.activeElement?.tagName) && document.activeElement.id !== "pal-q" ? true : document.activeElement?.id === "pal-q";
+  const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName);
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); openPalette(); return; }
-  if (e.key === "Escape") { if (!$("#palette").hidden) closePalette(); else { stopSpeaking(); if (turn) { turn.abort(); turn = null; } if (state === "listening") { rec?.abort?.(); rec = null; stopMic(); } setState("idle"); } return; }
-  if (e.code === "Space" && !typing && !e.repeat) { e.preventDefault(); startListening(); }
+  if (e.key === "Escape") { if (!$("#palette").hidden) closePalette(); else { stopSpeaking(); if (turn) { turn.abort(); turn = null; } if (rec) { rec.abort(); } stopMic(); setState("idle"); } return; }
+  if (e.code === "Space" && !typing && !e.repeat) {
+    e.preventDefault(); pressedAt = Date.now();
+    if (rec) { stopListening(); pressedAt = 0; } else startListening();
+  }
   if (e.key === "/" && !typing) { e.preventDefault(); $("#q").focus(); }
 });
-addEventListener("keyup", (e) => { if (e.code === "Space" && state === "listening") stopListening(); });
+// Space: a quick tap = talk until you pause; holding it = push-to-talk, release to send.
+addEventListener("keyup", (e) => { if (e.code === "Space" && pressedAt && Date.now() - pressedAt > 600 && rec) stopListening(); pressedAt = 0; });
 
 // ---------------- command palette ----------------
 const COMMANDS = [
@@ -593,7 +606,7 @@ const COMMANDS = [
   { name: "Show my notes", key: "N", run: () => ask("what do you remember") },
   { name: "Open GitHub", key: "G", run: () => ask("open github") },
   { name: "Open Gmail", key: "M", run: () => ask("open gmail") },
-  { name: "Talk (hold Space)", key: "Space", run: () => { closePalette(); $("#state-sub").textContent = "Hold Space to talk"; } },
+  { name: "Talk to SAARTHI", key: "Space", run: () => { closePalette(); startListening(); } },
   { name: "Motion: full", key: "", run: () => setMotion("full") },
   { name: "Motion: reduced", key: "", run: () => setMotion("reduced") },
   { name: "Motion: still", key: "", run: () => setMotion("off") },
@@ -681,7 +694,7 @@ setLang(lang);
 checkBrain().then((on) => {
   const n = new Date(new Date().toLocaleString("en-US", { timeZone: TZ })).getHours();
   const hello = n < 12 ? "Good morning" : n < 17 ? "Good afternoon" : "Good evening";
-  say("sa", on ? `${hello}. SAARTHI online. Hold <b>Space</b> to talk, type below, or press <b>Ctrl+K</b> for commands.`
+  say("sa", on ? `${hello}. SAARTHI online. Tap <b>Space</b> or the mic to talk, type below, or press <b>Ctrl+K</b> for commands.`
     : `${hello}. My brain is offline, so I'm running local skills only: notes, open and search. Start the server to bring me fully online.`);
 });
 log("Console started", "local");
