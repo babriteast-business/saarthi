@@ -43,6 +43,18 @@ TAG = re.compile(r"\[\[\s*([a-zA-Z]+)\s*:\s*(.*?)\s*\]\]", re.S)
 
 # ------------------------------------------------------------------ persona
 
+LANG_RULES = {
+    # Default: SAARTHI's own voice is Hinglish, like a friend from Bhubaneswar would talk.
+    "hinglish": ("ALWAYS reply in natural Hinglish: everyday Hindi and English mixed, written in Roman "
+                 "(Latin) script, the way people chat on WhatsApp. Example: \"Haan Babrit, kal 4 baje ki "
+                 "meeting confirm hai. Baarish ka chance 40% hai, chhata le jaana.\" Use simple spellings "
+                 "(hai, kya, aaj, kal, chahiye, theek). Never use Devanagari script. Keep technical words, "
+                 "names and numbers in English. Do this even if he writes to you in English."),
+    "en-IN": "Reply in clear Indian English.",
+    "hi-IN": "Reply in simple spoken Hindi written in Devanagari script; keep technical words in English.",
+    "or-IN": "Reply in simple spoken Odia written in Odia script; keep technical words in English.",
+}
+
 def system_prompt(notes: list[str], lang_hint: str) -> str:
     now = datetime.now(IST)
     mem = "\n".join(f"- {n}" for n in notes[-30:]) or "- (nothing yet)"
@@ -54,7 +66,7 @@ Now: {now:%A %d %B %Y, %H:%M} IST. {OWNER} lives in {HOME_CITY}, Odisha, India.
 How you talk
 - Your replies are usually spoken aloud. Default to 1-3 short sentences. Go longer only when asked
   for detail, steps or a list. No markdown headings, no tables; a short list is fine when needed.
-- Reply in the language {OWNER} used: English, Hindi, Hinglish (Roman script) or Odia.{lang_hint}
+- Language: {lang_hint}
 - Be direct and useful. A touch of dry humour is welcome; flattery is not.
 - Never invent facts, numbers or events. If you don't know, say so and offer to check.
 - Never claim you did something you didn't. You cannot act on the computer by yourself.
@@ -263,7 +275,7 @@ async def _mock(messages: list[dict]) -> AsyncIterator[tuple[str, str]]:
 
 async def respond(history: list[dict], notes: list[str], lang: str) -> AsyncIterator[dict]:
     """One conversational turn as events: tool / delta / action / done / error."""
-    hint = {"hi-IN": " He is speaking Hindi right now.", "or-IN": " He is speaking Odia right now."}.get(lang, "")
+    hint = LANG_RULES.get(lang, LANG_RULES["hinglish"])
     messages = [{"role": "system", "content": system_prompt(notes, hint)}] + history[-14:]
     model = None
     for round_no in range(3):  # at most two tool rounds, then a final answer

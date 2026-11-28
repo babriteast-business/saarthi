@@ -8,7 +8,7 @@
 <link rel="icon" href="assets/mark.svg" type="image/svg+xml">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="assets/saarthi.css">
+<link rel="stylesheet" href="assets/saarthi.css?v=021">
 </head>
 <body>
 <div id="boot" class="boot" aria-hidden="true">
@@ -85,11 +85,16 @@
         <button role="radio" data-motion="reduced">Reduced</button>
         <button role="radio" data-motion="off">Still</button>
       </div>
-      <div class="seg seg-lang" role="radiogroup" aria-label="Language I speak">
+      <div class="seg seg-lang" role="radiogroup" aria-label="SAARTHI's language">
+        <button role="radio" data-lang="hinglish">Hinglish</button>
         <button role="radio" data-lang="en-IN">English</button>
         <button role="radio" data-lang="hi-IN" lang="hi">हिन्दी</button>
         <button role="radio" data-lang="or-IN" lang="or">ଓଡ଼ିଆ</button>
       </div>
+      <label class="field"><span>Voice</span>
+        <select id="voice-pick" aria-label="SAARTHI's voice"></select>
+      </label>
+      <button class="btn btn-test" id="voice-test" type="button">Test voice</button>
       <label class="toggle"><input type="checkbox" id="voice-out" checked><span>Speak replies aloud</span></label>
     </section>
   </aside>
@@ -110,6 +115,6 @@
     <g stroke="currentColor" stroke-width="1.2"><path d="M16 3v26M3 16h26M6.8 6.8l18.4 18.4M25.2 6.8 6.8 25.2"/></g>
   </symbol>
 </defs></svg>
-<script src="assets/saarthi.js"></script>
+<script src="assets/saarthi.js?v=021"></script>
 </body>
 </html>

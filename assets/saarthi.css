@@ -184,3 +184,9 @@ body[data-state="error"] .state{color:var(--err)}
 .unlock input:focus{border-color:var(--cyan);outline:none}
 .seg-lang{margin-top:0}
 @media (prefers-reduced-motion:reduce){.msg .body:empty::after{animation:none}}
+
+.seg-lang{grid-template-columns:repeat(4,1fr)}
+.field{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:12px;font-size:13px;color:var(--ink-2)}
+.field select{flex:1;min-width:0;max-width:70%;height:32px;background:var(--deck);color:var(--ink);border:1px solid var(--cyan-line-2);font:inherit;font-size:12.5px;padding:0 6px}
+.field select:focus{outline:none;border-color:var(--cyan)}
+.btn-test{margin-top:8px;width:100%}

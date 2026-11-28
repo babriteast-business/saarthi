@@ -213,21 +213,46 @@ $("#voice-out").checked = voiceOut;
 $("#voice-out").onchange = (e) => { voiceOut = e.target.checked; store.set("voiceOut", voiceOut); if (!voiceOut) stopSpeaking(); };
 
 // ---------------- language ----------------
-let lang = store.get("lang", "en-IN");
+let lang = store.get("lang", "hinglish");
+if (!["hinglish", "en-IN", "hi-IN", "or-IN"].includes(lang)) lang = "hinglish";
+// what the microphone listens for: Hinglish is best caught by the Hindi recogniser
+const MIC_LANG = { hinglish: "hi-IN", "en-IN": "en-IN", "hi-IN": "hi-IN", "or-IN": "or-IN" };
 function setLang(l) {
   lang = l; store.set("lang", l);
   $$(".seg [data-lang]").forEach((b) => b.setAttribute("aria-checked", b.dataset.lang === l));
+  if (rec) rec.lang = MIC_LANG[l];
 }
 $$(".seg [data-lang]").forEach((b) => (b.onclick = () => setLang(b.dataset.lang)));
 
-// ---------------- voice out: speaks sentence by sentence as the reply streams in ----------------
+// ---------------- voice out: a male Indian voice by default, speaking sentence by sentence ----------------
 const SCRIPT = (t) => /[଀-୿]/.test(t) ? "or" : /[ऀ-ॿ]/.test(t) ? "hi" : "en";
-function pickVoice(text) {
-  const vs = speechSynthesis?.getVoices?.() || [], sc = SCRIPT(text);
-  if (sc === "or") return vs.find((v) => v.lang.startsWith("or")) || null;
-  if (sc === "hi") return vs.find((v) => v.lang === "hi-IN") || null;
-  return vs.find((v) => v.lang === "en-IN") || vs.find((v) => /India/i.test(v.name)) || vs.find((v) => v.lang.startsWith("en")) || null;
+// Preferred male voices, best first. Edge ships "Natural" neural voices (Prabhat, Madhur) online.
+const MALE = /prabhat|madhur|ravi|hemant|aarav|kunal|arjun|sukant|rehaan|male/i;
+const FEMALE = /neerja|swara|heera|kalpana|ananya|aashi|kavya|subhasini|female|zira|aria|jenny/i;
+function voices() { return speechSynthesis?.getVoices?.() || []; }
+function bestVoice(prefix) {
+  const vs = voices().filter((v) => v.lang.replace("_", "-").startsWith(prefix));
+  const score = (v) => (MALE.test(v.name) ? 4 : FEMALE.test(v.name) ? 0 : 2) + (/natural|online|neural/i.test(v.name) ? 2 : 0);
+  return vs.sort((a, b) => score(b) - score(a))[0] || null;
 }
+function pickVoice(text) {
+  const sc = SCRIPT(text);
+  if (sc === "or") return bestVoice("or");
+  if (sc === "hi") return bestVoice("hi");
+  const chosen = voices().find((v) => v.name === store.get("voice", ""));
+  return chosen || bestVoice("en-IN") || bestVoice("en");
+}
+function fillVoices() {
+  const sel = $("#voice-pick"); if (!sel) return;
+  const vs = voices().filter((v) => /^(en|hi|or)/.test(v.lang));
+  if (!vs.length) { sel.innerHTML = `<option>Browser voices loading…</option>`; return; }
+  const cur = pickVoice("hello");
+  sel.innerHTML = vs.sort((a, b) => a.lang.localeCompare(b.lang) || a.name.localeCompare(b.name))
+    .map((v) => `<option value="${esc(v.name)}" ${cur && v.name === cur.name ? "selected" : ""}>${esc(v.name.replace(/^Microsoft /, "").replace(/ - .*$/, ""))} · ${esc(v.lang)}${MALE.test(v.name) ? " · male" : FEMALE.test(v.name) ? " · female" : ""}</option>`).join("");
+}
+if ("speechSynthesis" in window) { speechSynthesis.onvoiceschanged = fillVoices; setTimeout(fillVoices, 300); }
+$("#voice-pick")?.addEventListener("change", (e) => { store.set("voice", e.target.value); log("Changed voice", "local", e.target.value); });
+$("#voice-test")?.addEventListener("click", () => { stopSpeaking(); speakPart("Namaste Babrit, main SAARTHI hoon. Aaj ka din kaisa chal raha hai?"); });
 const speech = { queue: 0, warned: false };
 function speakPart(text) {
   text = text.replace(/<[^>]+>/g, "").replace(/[*_`#]/g, "").trim();
@@ -455,7 +480,7 @@ async function startListening() {
   } catch { setState("error", "Microphone blocked. Allow it in the address bar, or type instead."); stopMic(); return; }
   if (SR) {
     heard = "";
-    rec = new SR(); rec.lang = lang; rec.interimResults = true; rec.continuous = true;
+    rec = new SR(); rec.lang = MIC_LANG[lang]; rec.interimResults = true; rec.continuous = true;
     rec.onresult = (e) => { heard = [...e.results].map((r) => r[0].transcript).join(" "); $("#state-sub").textContent = heard.slice(-60) || "…"; };
     rec.onerror = () => {};
     try { rec.start(); } catch { /* already started */ }
@@ -501,6 +526,7 @@ const COMMANDS = [
   { name: "Motion: still", key: "", run: () => setMotion("off") },
   { name: "Ask: weather in Bhubaneswar", key: "W", run: () => ask("What's the weather in Bhubaneswar today?") },
   { name: "Ask: today's headlines", key: "H", run: () => ask("Give me today's top 3 headlines in India") },
+  { name: "Language: Hinglish", key: "", run: () => setLang("hinglish") },
   { name: "Language: English", key: "", run: () => setLang("en-IN") },
   { name: "Language: Hindi", key: "", run: () => setLang("hi-IN") },
   { name: "Language: Odia", key: "", run: () => setLang("or-IN") },

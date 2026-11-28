@@ -29,6 +29,16 @@ PASSCODE = os.getenv("SAARTHI_PASSCODE", "")
 DAILY_LIMIT = int(os.getenv("CHAT_LIMIT_PER_DAY", "300"))
 
 app = FastAPI(title="SAARTHI", docs_url=None, redoc_url=None)
+
+
+@app.middleware("http")
+async def no_stale_assets(request: Request, call_next):
+    """Make the browser re-check the console files, so updates show up without Ctrl+F5."""
+    response = await call_next(request)
+    if request.url.path.startswith("/assets/"):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
+
 app.mount("/assets", StaticFiles(directory=HERE / "assets"), name="assets")
 
 _usage: dict[str, int] = defaultdict(int)
