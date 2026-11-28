@@ -1,0 +1,12 @@
+[
+ {"label":"scam","text":"TRAI notice: your mobile number will be disconnected in 2 hours due to illegal activity. Press 9 to speak to officer."},
+ {"label":"scam","text":"Congratulations! Your HDFC credit card reward points worth Rs 7,850 expire today. Redeem now: hdfc-rewardz.in/claim"},
+ {"label":"scam","text":"Hello sir, Mumbai police cyber cell. Your SIM is used in money laundering case. Video call now or arrest warrant will be issued."},
+ {"label":"scam","text":"Work from home typing job, earn ₹25000 per month, registration fee only Rs 499. WhatsApp now."},
+ {"label":"scam","text":"Dear customer, your electricity bill payment failed. Your connection will be cut today. Contact 7XXXXXXXX0 immediately."},
+ {"label":"scam","text":"Mera beta hospital mein hai, urgently 20,000 bhej do is UPI pe, baad mein lauta dunga. Kisi ko mat batana."},
+ {"label":"genuine","text":"Your Axis Bank credit card statement for Nov is ready. Total due Rs 8,430, due on 12 Dec. Pay via Axis Mobile."},
+ {"label":"genuine","text":"Dear Customer, Rs.500 credited to your a/c XX9012 by UPI ref 6123456789 from RAVI KUMAR. -PNB"},
+ {"label":"genuine","text":"Your Swiggy order is on the way! Track live in the app."},
+ {"label":"genuine","text":"Papa: Doctor appointment kal subah 10 baje hai, yaad dila dena."}
+]

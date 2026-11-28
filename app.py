@@ -6,7 +6,9 @@ Environment:   see .env.example
 
 from __future__ import annotations
 
+import base64
 import hmac
+import secrets
 import json
 import os
 import time
@@ -17,12 +19,13 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-from fastapi import FastAPI, Header, HTTPException, Request  # noqa: E402
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse  # noqa: E402
+from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile  # noqa: E402
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse  # noqa: E402
 from fastapi.staticfiles import StaticFiles  # noqa: E402
 from pydantic import BaseModel, Field  # noqa: E402
 
 import brain  # noqa: E402
+import kavach  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 PASSCODE = os.getenv("SAARTHI_PASSCODE", "")
@@ -82,7 +85,7 @@ def healthz():
 
 @app.get("/api/status")
 def status():
-    return {"brain": bool(brain.API_KEY) or brain.MOCK, "mock": brain.MOCK,
+    return {"brain": brain.has_brain(), "mock": brain.MOCK,
             "locked": bool(PASSCODE), "owner": brain.OWNER}
 
 
@@ -108,3 +111,68 @@ async def chat(body: ChatIn, request: Request, x_saarthi_key: str | None = Heade
 
     return StreamingResponse(events(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+# ------------------------------------------------------------------ Kavach (scam shield)
+
+class KavachIn(BaseModel):
+    text: str = Field(default="", max_length=8000)
+    image: str | None = Field(default=None, max_length=8_000_000)  # data:image/...;base64,...
+    share_id: str | None = None
+    lang: str = "hinglish"
+
+
+_shared: dict[str, tuple[float, dict]] = {}  # things shared from other apps, kept 10 minutes
+
+
+@app.post("/api/kavach")
+async def kavach_check(body: KavachIn, request: Request, x_saarthi_key: str | None = Header(default=None)):
+    _check_key(request, x_saarthi_key)
+    text, image = body.text, body.image
+    if body.share_id:
+        item = _shared.pop(body.share_id, None)
+        if not item or time.time() - item[0] > 600:
+            raise HTTPException(404, "That shared item expired. Share it again.")
+        text, image = item[1]["text"], item[1]["image"]
+    if image and not image.startswith("data:image/"):
+        raise HTTPException(400, "Only images can be checked.")
+    return await kavach.check(text=text, image=image, lang=body.lang)
+
+
+@app.post("/share")
+async def share_target(title: str = Form(default=""), text: str = Form(default=""), url: str = Form(default=""),
+                       media: list[UploadFile] | None = File(default=None)):
+    """Android 'Share to SAARTHI' lands here (installed app only). We hold it briefly and open the console."""
+    image = None
+    for f in media or []:
+        if (f.content_type or "").startswith("image/"):
+            raw = await f.read(6_000_000)
+            image = f"data:{f.content_type};base64," + base64.b64encode(raw).decode()
+            break
+    for k, (t, _) in list(_shared.items()):
+        if time.time() - t > 600:
+            _shared.pop(k, None)
+    sid = secrets.token_urlsafe(12)
+    _shared[sid] = (time.time(), {"text": "\n".join(x for x in (title, text, url) if x)[:8000], "image": image})
+    return RedirectResponse(f"/?kavach={sid}", status_code=303)
+
+
+@app.get("/manifest.webmanifest")
+def manifest():
+    return JSONResponse({
+        "name": "SAARTHI", "short_name": "SAARTHI", "start_url": "/", "display": "standalone",
+        "background_color": "#03060C", "theme_color": "#03060C",
+        "description": "Babrit's personal assistant and family scam shield",
+        "icons": [{"src": "/assets/icon-192.png", "sizes": "192x192", "type": "image/png"},
+                  {"src": "/assets/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"}],
+        "share_target": {"action": "/share", "method": "POST", "enctype": "multipart/form-data",
+                         "params": {"title": "title", "text": "text", "url": "url",
+                                    "files": [{"name": "media", "accept": ["image/*"]}]}},
+    }, media_type="application/manifest+json")
+
+
+@app.get("/sw.js")
+def service_worker():
+    # Minimal worker so Android offers "Install app"; it doesn't cache anything (always fresh).
+    js = "self.addEventListener('install',e=>self.skipWaiting());self.addEventListener('activate',e=>self.clients.claim());self.addEventListener('fetch',()=>{});"
+    return Response(js, media_type="application/javascript", headers={"Cache-Control": "no-cache"})

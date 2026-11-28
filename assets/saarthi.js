@@ -318,6 +318,7 @@ function openSite(name) {
   return SITES[name] || (/^(https?:\/\/)?[\w-]+(\.[\w-]+)+(\/\S*)?$/.test(name) ? (name.startsWith("http") ? name : "https://" + name) : null);
 }
 const COMMAND_SKILLS = [ // exact commands: handled on the device even when the brain is online
+  { re: /^(kavach|scam check|check (this|a message)|is this (a )?scam\??)[:\s-]*([\s\S]*)$/i, run: (m) => { m[4].trim() ? runKavach({ text: m[4] }) : kavachCard(); return { silent: true }; } },
   { re: /^(remember|note|yaad rakh(o|na)?)\s+(that\s+)?(.+)/i, run: (m) => { saveNote(m[4]); return { text: `Noted. I'll remember that ${esc(m[4])}.`, steps: ["Saved a note in this browser"], kind: "local", what: "Saved a note", detail: m[4] }; } },
   { re: /^(what do you remember|show (me )?my notes|my notes)\??$/i, run: () => { const n = store.get("notes", []); return { text: n.length ? `You asked me to remember: ${n.map((x) => esc(x.text)).join("; ")}.` : "You haven't asked me to remember anything yet.", steps: ["Read notes stored in this browser"], kind: "local", what: "Read notes" }; } },
   { re: /^(open|launch|khol(o)?)\s+(\S+(\s\S+)?)$/i, run: (m) => { const url = openSite(m[3]); if (!url) return null; return { text: `Ready to open <b>${esc(url)}</b>.`, steps: ["Matched site name", "Waiting for your approval"], kind: "write", what: `Open ${url}`, confirm: confirmOpen(url) }; } },
@@ -354,6 +355,76 @@ function remember(role, content) {
   history.push({ role, content }); history = history.slice(-20); store.set("history", history);
 }
 
+
+// ---------------- KAVACH: family scam shield ----------------
+const RISK = {
+  high: { label: "HIGH RISK", cls: "risk-high", say: { hinglish: "Savdhaan! Yeh scam lag raha hai.", "en-IN": "Careful. This looks like a scam.", "hi-IN": "सावधान! यह धोखा लग रहा है।", "or-IN": "ସାବଧାନ! ଏହା ଠକେଇ ଭଳି ଲାଗୁଛି।" } },
+  suspicious: { label: "SUSPICIOUS", cls: "risk-mid", say: { hinglish: "Isme khatre ke nishaan hain, pehle verify karo.", "en-IN": "This has red flags. Verify first.", "hi-IN": "इसमें खतरे के संकेत हैं, पहले जाँच करें।", "or-IN": "ଏଥିରେ ବିପଦ ସଙ୍କେତ ଅଛି, ପ୍ରଥମେ ଯାଞ୍ଚ କରନ୍ତୁ।" } },
+  low: { label: "LOW RISK · STILL VERIFY", cls: "risk-low", say: { hinglish: "Koi bada red flag nahi mila, phir bhi verify karke hi kuch karna.", "en-IN": "No clear red flags, but still verify.", "hi-IN": "कोई बड़ा खतरा नहीं दिखा, फिर भी जाँच लें।", "or-IN": "କୌଣସି ବଡ଼ ବିପଦ ଦେଖାଗଲା ନାହିଁ, ତଥାପି ଯାଞ୍ଚ କରନ୍ତୁ।" } },
+};
+function fileToDataUrl(file) {
+  return new Promise((res, rej) => {
+    if (file.size > 6e6) return rej(new Error("Screenshot is too big (max 6 MB)."));
+    const r = new FileReader(); r.onload = () => res(r.result); r.onerror = () => rej(r.error); r.readAsDataURL(file);
+  });
+}
+function kavachCard(prefill = "") {
+  const box = say("sa", `<b>Kavach</b> · paste the suspicious message or link, or add a screenshot. I'll tell you if it's a scam.`);
+  box.insertAdjacentHTML("beforeend", `<form class="kavach-in">
+    <label class="sr" for="kv-text">Message to check</label>
+    <textarea id="kv-text" rows="4" placeholder="Paste the SMS, WhatsApp message, email or link here">${esc(prefill)}</textarea>
+    <div class="row"><label class="btn"><input type="file" accept="image/*" hidden>Add screenshot</label><span class="kv-file"></span>
+    <span class="spacer"></span><button class="btn go">Check with Kavach</button></div></form>`);
+  const f = box.querySelector("form"), ta = f.querySelector("textarea"), fileIn = f.querySelector("input[type=file]");
+  let image = null;
+  const setImage = async (file) => { try { image = await fileToDataUrl(file); f.querySelector(".kv-file").textContent = "Screenshot added ✓"; } catch (e) { f.querySelector(".kv-file").textContent = e.message; } };
+  fileIn.onchange = () => fileIn.files[0] && setImage(fileIn.files[0]);
+  ta.addEventListener("paste", (e) => { const it = [...(e.clipboardData?.items || [])].find((i) => i.type.startsWith("image/")); if (it) { e.preventDefault(); setImage(it.getAsFile()); } });
+  f.onsubmit = (e) => { e.preventDefault(); if (!ta.value.trim() && !image) { ta.focus(); return; } f.remove(); runKavach({ text: ta.value, image }); };
+  ta.focus();
+}
+async function runKavach(payload) {
+  setState("thinking", payload.image ? "Kavach is reading the screenshot…" : "Kavach is checking…");
+  if (payload.text) say("you", `Check: ${payload.text.slice(0, 280)}${payload.text.length > 280 ? "…" : ""}`);
+  else if (payload.image) say("you", "Check this screenshot");
+  const box = say("sa", "");
+  try {
+    const r = await fetch("/api/kavach", { method: "POST", headers: { "content-type": "application/json", "x-saarthi-key": store.get("key", "") }, body: JSON.stringify({ ...payload, lang }) });
+    if (r.status === 401) { box.remove(); unlockCard(null, () => runKavach(payload)); return; }
+    const v = await r.json();
+    if (!r.ok || v.error) throw new Error(v.error || v.detail || `Error ${r.status}`);
+    const R = RISK[v.risk] || RISK.suspicious;
+    const flagged = (v.links || []).filter((l) => l.flags.length);
+    box.classList.add("kavach-out", R.cls);
+    box.innerHTML = `<span class="who">KAVACH</span>
+      <div class="risk-badge">${R.label}${v.scam_type && v.risk !== "low" ? ` · ${esc(v.scam_type)}` : ""}</div>
+      <p class="kv-head">${esc(v.headline || R.say[lang] || R.say.hinglish)}</p>
+      ${v.reasons?.length ? `<h4>Why</h4><ul>${v.reasons.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
+      ${flagged.length ? `<h4>Links</h4><ul>${flagged.map((l) => `<li><code>${esc(l.host)}</code>: ${esc(l.flags.join("; "))}</li>`).join("")}</ul>` : ""}
+      ${v.do_now?.length ? `<h4>Do now</h4><ol>${v.do_now.map((x) => `<li>${esc(x)}</li>`).join("")}</ol>` : ""}
+      <div class="row kv-actions">
+        ${v.risk !== "low" ? `<a class="btn go" href="tel:1930">Call 1930</a><button class="btn" data-k="report">Report on cybercrime.gov.in</button>` : ""}
+        ${v.risk !== "low" ? `<button class="btn" data-k="family">Copy warning for family</button>` : ""}
+      </div>
+      <details><summary>${v.source === "rules" ? "Checked by rules only (AI was unavailable)" : "Checked by rules + AI"}${v.from_image ? " · read from screenshot" : ""}</summary>
+        <ol>${(v.findings || []).map((f) => `<li>${esc(f.rule)}${f.matched ? `: “${esc(f.matched)}”` : ""}</li>`).join("") || "<li>No rule matched</li>"}</ol></details>`;
+    const copy = async (txt, done) => { try { await navigator.clipboard.writeText(txt); log(done, "local"); } catch { prompt("Copy this:", txt); } };
+    const fam = box.querySelector('[data-k="family"]');
+    if (fam) fam.onclick = (e) => { copy(v.family_warning || v.headline, "Copied family warning"); e.target.textContent = "Copied ✓"; };
+    box.querySelector('[data-k="report"]')?.addEventListener("click", (e) => {
+      copy(`Suspected fraud (${v.scam_type || "scam"}).\nMessage received:\n${v.checked_text}\n\nRed flags: ${(v.reasons || []).join("; ")}`, "Copied report text");
+      open(v.help?.portal || "https://cybercrime.gov.in", "_blank", "noopener"); e.target.textContent = "Report text copied ✓ paste it on the site";
+    });
+    log(`Kavach: ${R.label.toLowerCase()}`, "read", v.scam_type || "");
+    speakPart(v.headline || R.say[lang] || R.say.hinglish);
+    if (!speech.queue) setState("idle");
+  } catch (e) {
+    box.innerHTML = `<span class="who">KAVACH</span><p class="err">${esc(e.message)}</p>`;
+    setState("error", "Kavach couldn't check that. Try again or paste the text.");
+  }
+  $("#convo").scrollTop = $("#convo").scrollHeight;
+}
+
 async function ask(text) {
   text = text.trim(); if (!text) return;
   if (turn) { turn.abort(); turn = null; }
@@ -362,6 +433,7 @@ async function ask(text) {
   setState("thinking", "Working on it");
   for (const s of COMMAND_SKILLS) {
     const m = text.match(s.re); const res = m && s.run(m);
+    if (res?.silent) { $("#convo").lastElementChild?.classList.contains("you") && $("#convo").lastElementChild.remove(); return; }
     if (res) { remember("user", text); remember("assistant", res.text.replace(/<[^>]+>/g, "")); localReply(res); return; }
   }
   if (!brain.checked) await checkBrain();
@@ -443,7 +515,7 @@ async function think(question, retried = false) {
   if (!speech.queue) setState("idle");
 }
 
-function unlockCard(question) {
+function unlockCard(question, after) {
   const box = say("sa", "My brain is locked. Enter your passcode once; this browser will remember it.");
   box.insertAdjacentHTML("beforeend", `<form class="unlock"><label class="sr" for="pass">Passcode</label><input id="pass" type="password" autocomplete="current-password" placeholder="Passcode"><button class="btn go">Unlock</button></form>`);
   const f = box.querySelector("form");
@@ -455,6 +527,7 @@ function unlockCard(question) {
     const r = await fetch("/api/unlock", { method: "POST", headers: { "x-saarthi-key": key } }).catch(() => null);
     if (r?.ok) {
       store.set("key", key); f.remove(); box.insertAdjacentHTML("beforeend", `<p>Unlocked.</p>`); chip("ok", "Online"); log("Unlocked the brain", "local");
+      if (after) { after(); return; }
       remember("user", question); setState("thinking"); think(question);
     } else {
       f.querySelector("input").value = ""; f.querySelector("input").placeholder = r?.status === 429 ? "Too many tries. Wait 10 min" : "Wrong passcode, try again";
@@ -524,6 +597,7 @@ const COMMANDS = [
   { name: "Motion: full", key: "", run: () => setMotion("full") },
   { name: "Motion: reduced", key: "", run: () => setMotion("reduced") },
   { name: "Motion: still", key: "", run: () => setMotion("off") },
+  { name: "Kavach: is this a scam?", key: "K", run: () => kavachCard() },
   { name: "Ask: weather in Bhubaneswar", key: "W", run: () => ask("What's the weather in Bhubaneswar today?") },
   { name: "Ask: today's headlines", key: "H", run: () => ask("Give me today's top 3 headlines in India") },
   { name: "Language: Hinglish", key: "", run: () => setLang("hinglish") },
@@ -552,7 +626,7 @@ $("#pal-q").addEventListener("keydown", (e) => {
 $("#pal-list").addEventListener("click", (e) => { const li = e.target.closest("[data-i]"); if (li) { const c = palItems[+li.dataset.i]; closePalette(); c.run(); } });
 $("#palette").addEventListener("click", (e) => { if (e.target.id === "palette") closePalette(); });
 $("#open-palette").onclick = () => openPalette();
-const QUICK = ["B", "W", "H", "T", "N", "G"].map((k) => COMMANDS.findIndex((c) => c.key === k)).filter((i) => i >= 0);
+const QUICK = ["K", "B", "W", "H", "N", "G"].map((k) => COMMANDS.findIndex((c) => c.key === k)).filter((i) => i >= 0);
 $("#quick").innerHTML = QUICK.map((i) => `<button data-q="${i}"><b>${esc(COMMANDS[i].key)}</b>${esc(COMMANDS[i].name.replace(/^Ask: /, ""))}</button>`).join("");
 $("#quick").addEventListener("click", (e) => { const b = e.target.closest("[data-q]"); if (b) COMMANDS[+b.dataset.q].run(); });
 
@@ -593,6 +667,16 @@ agenda(); setInterval(agenda, 60000);
 memory();
 size(); raf = requestAnimationFrame(loop);
 boot();
+$("#q")?.addEventListener("paste", async (e) => {
+  const it = [...(e.clipboardData?.items || [])].find((i) => i.type.startsWith("image/"));
+  if (!it) return;
+  e.preventDefault();
+  try { runKavach({ image: await fileToDataUrl(it.getAsFile()) }); } catch (err) { say("sa", esc(err.message)); }
+});
+// opened from Android "Share to SAARTHI"
+const sharedId = new URLSearchParams(location.search).get("kavach");
+if (sharedId) { window.history.replaceState(null, "", "/"); setTimeout(() => runKavach({ share_id: sharedId }), 900); }
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
 setLang(lang);
 checkBrain().then((on) => {
   const n = new Date(new Date().toLocaleString("en-US", { timeZone: TZ })).getHours();

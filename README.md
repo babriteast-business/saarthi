@@ -1,6 +1,6 @@
 # SAARTHI
 
-Babrit's personal AI assistant, in the spirit of JARVIS. Version 0.2 gives the console a brain.
+Babrit's personal AI assistant, in the spirit of JARVIS: *Parivaar ka JARVIS*. Version 0.3 adds a fast brain (Groq) and **Kavach**, the family scam shield.
 
 ## What it does now
 
@@ -16,18 +16,31 @@ Babrit's personal AI assistant, in the spirit of JARVIS. Version 0.2 gives the c
 - **Locked to you.** A passcode protects the brain, so nobody else can use your API quota.
 - **Works offline too.** If the server is down, notes, open and search still work on the device.
 
+## Kavach: is this a scam?
+
+Type `kavach` (or press **K** in Quick commands), paste the suspicious SMS, WhatsApp message, email or link, or
+add/paste a screenshot. Kavach gives **High risk / Suspicious / Low risk (still verify)** with the reasons, what to
+do now, a one-tap **Call 1930**, a ready-to-paste report for cybercrime.gov.in, and a warning to forward to family.
+
+- Two layers: rules for known Indian scam scripts (digital arrest, KYC block, electricity cut, courier/customs,
+  task jobs, investment groups, lottery, UPI PIN tricks, OTP requests, remote-access apps, APKs, sextortion,
+  fake bank/government links) plus the AI's explanation. The AI can raise the risk but never lower it.
+- Tests: `python tests/test_kavach.py` (40 real-style messages; the rules get all 40 right today).
+- On an Android phone (after deploying to Render): open your SAARTHI address in Chrome, menu > **Install app**.
+  Then in WhatsApp/SMS, long-press a message > **Share** > **SAARTHI** and Kavach checks it straight away.
+
 ## Run it on your PC (Windows)
 
-1. Get a free key at openrouter.ai/keys.
+1. Get free keys at console.groq.com/keys (main brain) and openrouter.ai/keys (backup).
 2. In this folder run: `powershell -ExecutionPolicy Bypass -File .\run.ps1`
-   The first time, Notepad opens `.env`: paste the key after `OPENROUTER_API_KEY=`, choose a
+   The first time, Notepad opens `.env`: paste the keys after `GROQ_API_KEY=` and `OPENROUTER_API_KEY=`, choose a
    `SAARTHI_PASSCODE`, save, close, and run the same command again.
 3. The browser opens http://localhost:8000. Type or hold **Space** to talk (Chrome or Edge).
 
 ## Put it online (Render, free)
 
-New → Blueprint → pick this repo. Render reads `render.yaml` and asks for two secrets:
-`OPENROUTER_API_KEY` and `SAARTHI_PASSCODE`. The free plan sleeps after 15 minutes idle, so the first
+New → Blueprint → pick this repo. Render reads `render.yaml` and asks for three secrets:
+`GROQ_API_KEY`, `OPENROUTER_API_KEY` and `SAARTHI_PASSCODE`. The free plan sleeps after 15 minutes idle, so the first
 reply after a break takes about a minute.
 
 ## How the brain works

@@ -34,7 +34,7 @@ MOCK = os.getenv("MOCK_LLM", "0") == "1"
 OWNER = os.getenv("OWNER_NAME", "Babrit")
 HOME_CITY = os.getenv("HOME_CITY", "Bhubaneswar")
 IST = ZoneInfo("Asia/Kolkata")
-UA = {"User-Agent": "SAARTHI/0.2 (personal assistant)"}
+UA = {"User-Agent": "SAARTHI/0.3 (personal assistant)"}
 
 SERVER_TOOLS = {"weather", "news", "wiki", "web"}
 CLIENT_ACTIONS = {"open", "search", "remember"}
@@ -169,6 +169,13 @@ WMO = {0: "clear sky", 1: "mainly clear", 2: "partly cloudy", 3: "overcast", 45:
 
 # ------------------------------------------------------------------ models
 
+GROQ_KEY = os.getenv("GROQ_API_KEY", "")
+GROQ_URL = "https://api.groq.com/openai/v1"
+GROQ_MODELS = [m.strip() for m in os.getenv("GROQ_MODELS", "openai/gpt-oss-120b,openai/gpt-oss-20b").split(",") if m.strip()]
+VISION_MODELS = [m.strip() for m in os.getenv(
+    "VISION_MODELS", "groq:qwen/qwen3.8-27b,openrouter:google/gemma-3-27b-it:free"
+).split(",") if m.strip()]
+
 _free = {"at": 0.0, "ids": []}
 
 
@@ -195,30 +202,56 @@ async def model_list() -> list[str]:
     return list(dict.fromkeys(out)) or ["openrouter/free"]
 
 
+async def providers() -> list[tuple[str, str, str, str]]:
+    """(label, base_url, key, model) in the order to try: Groq first (fast), then OpenRouter."""
+    out = []
+    if GROQ_KEY:
+        out += [("groq", GROQ_URL, GROQ_KEY, m) for m in GROQ_MODELS]
+    if API_KEY:
+        out += [("openrouter", BASE_URL, API_KEY, m) for m in await model_list()]
+    return out
+
+
+def has_brain() -> bool:
+    return bool(GROQ_KEY or API_KEY or MOCK)
+
+
+def _headers(label: str, key: str) -> dict:
+    h = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
+    if label == "openrouter":
+        h.update({"HTTP-Referer": os.getenv("SITE_URL", "http://localhost:8000"), "X-Title": "SAARTHI"})
+    return h
+
+
+def _body(model: str, messages: list[dict], **extra) -> dict:
+    body = {"model": model, "messages": messages, "temperature": 0.5, "max_tokens": 900, **extra}
+    if "gpt-oss" in model:
+        body["reasoning_effort"] = "low"  # fast answers; SAARTHI speaks, it doesn't write essays
+    return body
+
+
 class BrainError(Exception):
     pass
 
 
 async def stream_llm(messages: list[dict]) -> AsyncIterator[tuple[str, str]]:
-    """Yield ("model", id) once, then ("text", chunk)... Falls back across models until one streams."""
+    """Yield ("model", id) once, then ("text", chunk)... Falls back across providers until one streams."""
     if MOCK:
         async for x in _mock(messages):
             yield x
         return
-    if not API_KEY:
-        raise BrainError("OPENROUTER_API_KEY is not set on the server.")
-    headers = {"Authorization": f"Bearer {API_KEY}", "Content-Type": "application/json",
-               "HTTP-Referer": os.getenv("SITE_URL", "http://localhost:8000"), "X-Title": "SAARTHI"}
+    plist = await providers()
+    if not plist:
+        raise BrainError("No API key set on the server (GROQ_API_KEY or OPENROUTER_API_KEY).")
     errors = []
     async with httpx.AsyncClient(timeout=httpx.Timeout(90, connect=15)) as c:
-        for model in await model_list():
+        for label, base, key, model in plist:
             got = False
             try:
-                async with c.stream("POST", f"{BASE_URL}/chat/completions", headers=headers, json={
-                        "model": model, "messages": messages, "stream": True,
-                        "temperature": 0.5, "max_tokens": 900}) as r:
+                async with c.stream("POST", f"{base}/chat/completions", headers=_headers(label, key),
+                                    json=_body(model, messages, stream=True)) as r:
                     if r.status_code != 200:
-                        errors.append(f"{model}: HTTP {r.status_code} {(await r.aread())[:120]!r}")
+                        errors.append(f"{label}:{model}: HTTP {r.status_code} {(await r.aread())[:120]!r}")
                         continue
                     async for line in r.aiter_lines():
                         if not line.startswith("data:"):
@@ -240,17 +273,54 @@ async def stream_llm(messages: list[dict]) -> AsyncIterator[tuple[str, str]]:
                             yield ("text", piece)
                 if got:
                     return
-                errors.append(f"{model}: empty reply")
+                errors.append(f"{label}:{model}: empty reply")
             except BrainError as e:
                 if got:
                     raise
-                errors.append(f"{model}: {e}")
+                errors.append(f"{label}:{model}: {e}")
             except httpx.HTTPError as e:
                 if got:
                     raise BrainError(f"connection dropped mid-reply ({type(e).__name__})")
-                errors.append(f"{model}: {type(e).__name__}")
+                errors.append(f"{label}:{model}: {type(e).__name__}")
     hint = " Free-model limit reached; try again in a minute." if any("429" in e for e in errors) else ""
     raise BrainError("No model answered." + hint + " " + " | ".join(errors[-3:]))
+
+
+async def complete(messages: list[dict], json_mode: bool = False, vision: bool = False, max_tokens: int = 900) -> str:
+    """One non-streamed answer (used by Kavach). vision=True tries the vision models only."""
+    if MOCK:
+        return ""
+    if vision:
+        plist = []
+        for spec in VISION_MODELS:
+            label, _, model = spec.partition(":")
+            if label == "groq" and GROQ_KEY:
+                plist.append(("groq", GROQ_URL, GROQ_KEY, model))
+            elif label == "openrouter" and API_KEY:
+                plist.append(("openrouter", BASE_URL, API_KEY, model))
+    else:
+        plist = await providers()
+    errors = []
+    async with httpx.AsyncClient(timeout=httpx.Timeout(60, connect=15)) as c:
+        for label, base, key, model in plist:
+            extra = {"max_tokens": max_tokens, "temperature": 0.2}
+            if json_mode:
+                extra["response_format"] = {"type": "json_object"}
+            try:
+                r = await c.post(f"{base}/chat/completions", headers=_headers(label, key), json=_body(model, messages, **extra))
+                if r.status_code != 200 and json_mode:  # some models reject response_format; retry without
+                    extra.pop("response_format")
+                    r = await c.post(f"{base}/chat/completions", headers=_headers(label, key), json=_body(model, messages, **extra))
+                if r.status_code != 200:
+                    errors.append(f"{label}:{model}: HTTP {r.status_code}")
+                    continue
+                text = (r.json().get("choices") or [{}])[0].get("message", {}).get("content") or ""
+                if text.strip():
+                    return text
+                errors.append(f"{label}:{model}: empty")
+            except httpx.HTTPError as e:
+                errors.append(f"{label}:{model}: {type(e).__name__}")
+    raise BrainError("No model answered. " + " | ".join(errors[-3:]))
 
 
 async def _mock(messages: list[dict]) -> AsyncIterator[tuple[str, str]]:

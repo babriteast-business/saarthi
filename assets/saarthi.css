@@ -190,3 +190,20 @@ body[data-state="error"] .state{color:var(--err)}
 .field select{flex:1;min-width:0;max-width:70%;height:32px;background:var(--deck);color:var(--ink);border:1px solid var(--cyan-line-2);font:inherit;font-size:12.5px;padding:0 6px}
 .field select:focus{outline:none;border-color:var(--cyan)}
 .btn-test{margin-top:8px;width:100%}
+
+/* v0.3 Kavach */
+.kavach-in{margin-top:10px;display:grid;gap:8px}
+.kavach-in textarea{width:100%;min-height:90px;resize:vertical;background:var(--deck);border:1px solid var(--cyan-line-2);color:var(--ink);font:inherit;font-size:14px;padding:8px 10px}
+.kavach-in textarea:focus{outline:none;border-color:var(--cyan)}
+.kavach-in .row,.kv-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.kavach-in .spacer{flex:1}.kv-file{font-size:12px;color:var(--ink-2)}
+.kavach-out{border-left-width:3px}
+.kavach-out .risk-badge{display:inline-block;font:600 12px var(--mono);letter-spacing:.08em;padding:4px 8px;margin:4px 0 8px;border:1px solid currentColor}
+.kavach-out .kv-head{font-size:16px;font-weight:600;margin:0 0 6px}
+.kavach-out h4{margin:10px 0 4px;font:600 11px var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--ink-2)}
+.kavach-out ul,.kavach-out ol{margin:0;padding-left:18px}.kavach-out li{margin:2px 0}
+.kavach-out .kv-actions{margin-top:12px}
+.kavach-out a.btn{text-decoration:none;display:inline-flex;align-items:center}
+.risk-high{border-left-color:var(--err)!important}.risk-high .risk-badge{color:var(--err)}
+.risk-mid{border-left-color:var(--saffron)!important}.risk-mid .risk-badge{color:var(--saffron)}
+.risk-low{border-left-color:var(--cyan)!important}.risk-low .risk-badge{color:var(--cyan)}
