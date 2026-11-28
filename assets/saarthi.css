@@ -171,3 +171,16 @@ body[data-state="error"] .state{color:var(--err)}
   .col-left{order:4;overflow:visible}
   .msg{max-width:92%}
 }
+
+/* v0.2: streamed replies, unlock card, language switch */
+.msg .body p{margin:0 0 6px}.msg .body p:last-child{margin-bottom:0}
+.msg .body ul{margin:4px 0 6px;padding-left:18px}.msg .body li{margin:2px 0}
+.msg .body code{font:500 .9em var(--mono);color:var(--cyan);background:var(--cyan-wash);padding:1px 4px}
+.msg .body:empty::after{content:"";display:inline-block;width:8px;height:15px;background:var(--saffron);vertical-align:-2px;animation:caret 1s steps(2) infinite}
+@keyframes caret{50%{opacity:0}}
+.msg p.err{color:var(--err);margin:0}.msg p.muted{color:var(--ink-2);margin:6px 0 0;font-size:13px}
+.unlock{display:flex;gap:8px;margin-top:10px}
+.unlock input{flex:1;min-width:0;height:36px;padding:0 10px;background:var(--deck);border:1px solid var(--cyan-line-2);color:var(--ink);font:inherit}
+.unlock input:focus{border-color:var(--cyan);outline:none}
+.seg-lang{margin-top:0}
+@media (prefers-reduced-motion:reduce){.msg .body:empty::after{animation:none}}

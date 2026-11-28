@@ -1,10 +1,23 @@
 services:
   - type: web
-    name: saarthi
-    runtime: static
-    buildCommand: ""
-    staticPublishPath: .
-    headers:
-      - path: /*
-        name: Cache-Control
-        value: no-cache
+    name: saarthi-brain
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /healthz
+    envVars:
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: SAARTHI_PASSCODE
+        sync: false
+      - key: MODELS
+        value: openrouter/free,auto
+      - key: OWNER_NAME
+        value: Babrit
+      - key: HOME_CITY
+        value: Bhubaneswar
+      - key: CHAT_LIMIT_PER_DAY
+        value: "300"
+      - key: PYTHON_VERSION
+        value: 3.12.7

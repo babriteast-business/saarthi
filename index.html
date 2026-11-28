@@ -21,7 +21,7 @@
 
 <div class="app" id="app">
   <header class="bar">
-    <div class="brand"><svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><use href="#wheel"/></svg><span>SAARTHI</span><small>Personal assistant · v0.1</small></div>
+    <div class="brand"><svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><use href="#wheel"/></svg><span>SAARTHI</span><small>Personal assistant · v0.2</small></div>
     <div class="bar-mid">
       <span class="chip" id="chip-net"><i></i><b>Network</b><em>—</em></span>
       <span class="chip" id="chip-mic"><i></i><b>Mic</b><em>Off</em></span>
@@ -79,11 +79,16 @@
       <div class="quick" id="quick"></div>
     </section>
     <section class="panel panel-settings">
-      <h2>Display</h2>
+      <h2>Display &amp; voice</h2>
       <div class="seg" role="radiogroup" aria-label="Motion">
         <button role="radio" data-motion="full">Full motion</button>
         <button role="radio" data-motion="reduced">Reduced</button>
         <button role="radio" data-motion="off">Still</button>
+      </div>
+      <div class="seg seg-lang" role="radiogroup" aria-label="Language I speak">
+        <button role="radio" data-lang="en-IN">English</button>
+        <button role="radio" data-lang="hi-IN" lang="hi">हिन्दी</button>
+        <button role="radio" data-lang="or-IN" lang="or">ଓଡ଼ିଆ</button>
       </div>
       <label class="toggle"><input type="checkbox" id="voice-out" checked><span>Speak replies aloud</span></label>
     </section>

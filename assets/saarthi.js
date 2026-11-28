@@ -1,5 +1,5 @@
-// SAARTHI console - UI only. The "brain" (LLM) connects in a later step; until then a small
-// local responder handles time, date, notes, opening sites and system status.
+// SAARTHI console. Talks to the brain (/api/chat, streamed) and keeps a few instant local
+// skills (notes, open, search) that also work when the brain is offline.
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -210,58 +210,231 @@ function say(role, html, extra = "") {
 }
 let voiceOut = store.get("voiceOut", true);
 $("#voice-out").checked = voiceOut;
-$("#voice-out").onchange = (e) => { voiceOut = e.target.checked; store.set("voiceOut", voiceOut); };
-function pickVoice() {
-  const vs = speechSynthesis?.getVoices?.() || [];
+$("#voice-out").onchange = (e) => { voiceOut = e.target.checked; store.set("voiceOut", voiceOut); if (!voiceOut) stopSpeaking(); };
+
+// ---------------- language ----------------
+let lang = store.get("lang", "en-IN");
+function setLang(l) {
+  lang = l; store.set("lang", l);
+  $$(".seg [data-lang]").forEach((b) => b.setAttribute("aria-checked", b.dataset.lang === l));
+}
+$$(".seg [data-lang]").forEach((b) => (b.onclick = () => setLang(b.dataset.lang)));
+
+// ---------------- voice out: speaks sentence by sentence as the reply streams in ----------------
+const SCRIPT = (t) => /[଀-୿]/.test(t) ? "or" : /[ऀ-ॿ]/.test(t) ? "hi" : "en";
+function pickVoice(text) {
+  const vs = speechSynthesis?.getVoices?.() || [], sc = SCRIPT(text);
+  if (sc === "or") return vs.find((v) => v.lang.startsWith("or")) || null;
+  if (sc === "hi") return vs.find((v) => v.lang === "hi-IN") || null;
   return vs.find((v) => v.lang === "en-IN") || vs.find((v) => /India/i.test(v.name)) || vs.find((v) => v.lang.startsWith("en")) || null;
 }
-function speak(text) {
-  if (!voiceOut || !("speechSynthesis" in window)) { setState("idle"); return; }
-  speechSynthesis.cancel();
-  const u = new SpeechSynthesisUtterance(text.replace(/<[^>]+>/g, ""));
-  const v = pickVoice(); if (v) u.voice = v;
-  u.rate = 1.02; u.pitch = 0.95;
+const speech = { queue: 0, warned: false };
+function speakPart(text) {
+  text = text.replace(/<[^>]+>/g, "").replace(/[*_`#]/g, "").trim();
+  if (!text || !voiceOut || !("speechSynthesis" in window)) return;
+  const v = pickVoice(text);
+  if (!v && SCRIPT(text) !== "en") {
+    if (!speech.warned) { speech.warned = true; log(SCRIPT(text) === "or" ? "No Odia voice on this device" : "No Hindi voice on this device", "local", "Reply shown as text only"); }
+    return;
+  }
+  const u = new SpeechSynthesisUtterance(text);
+  if (v) { u.voice = v; u.lang = v.lang; }
+  u.rate = 1.03; u.pitch = 0.95;
+  speech.queue++;
   u.onstart = () => setState("speaking");
-  u.onend = u.onerror = () => setState("idle");
+  u.onend = u.onerror = () => { speech.queue = Math.max(0, speech.queue - 1); if (!speech.queue && !turn) setState("idle"); };
   speechSynthesis.speak(u);
-  setTimeout(() => { if (state === "thinking") setState("speaking"); }, 300);
+}
+function speak(text) { speakPart(text); if (!speech.queue && !turn) setState("idle"); }
+function stopSpeaking() { speech.queue = 0; speechSynthesis?.cancel(); }
+
+// tiny safe formatter for replies: escape first, then bold, inline code, bullet lists, line breaks
+function fmt(t) {
+  const lines = esc(t).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/`([^`]+)`/g, "<code>$1</code>").split("\n");
+  let out = "", inList = false;
+  for (const l of lines) {
+    const m = l.match(/^\s*(?:[-*•]|\d+[.)])\s+(.*)/);
+    if (m) { if (!inList) { out += "<ul>"; inList = true; } out += `<li>${m[1]}</li>`; continue; }
+    if (inList) { out += "</ul>"; inList = false; }
+    out += l.trim() ? `<p>${l}</p>` : "";
+  }
+  return out + (inList ? "</ul>" : "");
 }
 
-// local skills until the brain is connected
-const SITES = { youtube: "https://youtube.com", github: "https://github.com", gmail: "https://mail.google.com", google: "https://google.com", linkedin: "https://linkedin.com", render: "https://dashboard.render.com", claude: "https://claude.ai", "interview coach": "https://claude.ai" };
-const SKILLS = [
+// ---------------- brain connection ----------------
+const brain = { online: false, locked: false, checked: false };
+let history = store.get("history", []);
+let turn = null; // AbortController of the reply in progress
+function chip(cls, text) { $("#chip-brain i").className = cls; $("#chip-brain em").textContent = text; }
+async function checkBrain() {
+  try {
+    const r = await fetch("/api/status", { cache: "no-store" });
+    if (!r.ok) throw new Error();
+    const j = await r.json();
+    brain.online = j.brain; brain.locked = j.locked; brain.checked = true;
+    if (!j.brain) chip("err", "No API key");
+    else if (j.locked && !store.get("key", "")) chip("warn", "Locked");
+    else chip("ok", j.mock ? "Mock mode" : "Online");
+  } catch {
+    brain.online = false; brain.checked = true;
+    chip("err", "Offline");
+  }
+  return brain.online;
+}
+const TOOL_LABEL = { weather: "Checking the weather", news: "Reading the headlines", wiki: "Looking it up on Wikipedia", web: "Searching the web" };
+
+// ---------------- local skills: instant, private, and the fallback when the brain is offline ----------------
+const SITES = { youtube: "https://youtube.com", github: "https://github.com", gmail: "https://mail.google.com", google: "https://google.com", linkedin: "https://linkedin.com", render: "https://dashboard.render.com", claude: "https://claude.ai", whatsapp: "https://web.whatsapp.com", calendar: "https://calendar.google.com", drive: "https://drive.google.com" };
+function saveNote(text) {
+  const n = store.get("notes", []); n.push({ text, at: Date.now() }); store.set("notes", n); memory();
+}
+function openSite(name) {
+  name = name.trim().replace(/[.!?]$/, "").toLowerCase();
+  return SITES[name] || (/^(https?:\/\/)?[\w-]+(\.[\w-]+)+(\/\S*)?$/.test(name) ? (name.startsWith("http") ? name : "https://" + name) : null);
+}
+const COMMAND_SKILLS = [ // exact commands: handled on the device even when the brain is online
+  { re: /^(remember|note|yaad rakh(o|na)?)\s+(that\s+)?(.+)/i, run: (m) => { saveNote(m[4]); return { text: `Noted. I'll remember that ${esc(m[4])}.`, steps: ["Saved a note in this browser"], kind: "local", what: "Saved a note", detail: m[4] }; } },
+  { re: /^(what do you remember|show (me )?my notes|my notes)\??$/i, run: () => { const n = store.get("notes", []); return { text: n.length ? `You asked me to remember: ${n.map((x) => esc(x.text)).join("; ")}.` : "You haven't asked me to remember anything yet.", steps: ["Read notes stored in this browser"], kind: "local", what: "Read notes" }; } },
+  { re: /^(open|launch|khol(o)?)\s+(\S+(\s\S+)?)$/i, run: (m) => { const url = openSite(m[3]); if (!url) return null; return { text: `Ready to open <b>${esc(url)}</b>.`, steps: ["Matched site name", "Waiting for your approval"], kind: "write", what: `Open ${url}`, confirm: confirmOpen(url) }; } },
+  { re: /^(search|google|dhoondo)\s+(for\s+)?(.+)/i, run: (m) => ({ text: `Ready to search the web for <b>${esc(m[3])}</b>.`, steps: ["Built a search URL", "Waiting for your approval"], kind: "write", what: "Web search", confirm: confirmSearch(m[3]) }) },
+];
+const OFFLINE_SKILLS = [ // looser matches, only when the brain can't be reached
   { re: /\b(time|samay)\b/i, run: () => ({ text: `It's ${fmtTime(new Date())} in India.`, steps: ["Read device clock (IST)"], kind: "local", what: "Read the clock" }) },
   { re: /\b(date|day|today)\b/i, run: () => ({ text: `Today is ${new Date().toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: TZ })}.`, steps: ["Read device calendar date"], kind: "local", what: "Read the date" }) },
-  { re: /^(remember|note|yaad rakh(o|na)?)\s+(that\s+)?(.+)/i, run: (m) => { const n = store.get("notes", []); n.push({ text: m[4], at: Date.now() }); store.set("notes", n); memory(); return { text: `Noted. I'll remember that ${esc(m[4])}.`, steps: ["Saved a note in this browser"], kind: "local", what: "Saved a note", detail: m[4] }; } },
-  { re: /\b(what do you remember|my notes|notes)\b/i, run: () => { const n = store.get("notes", []); return { text: n.length ? `You asked me to remember: ${n.map((x) => esc(x.text)).join("; ")}.` : "You haven't asked me to remember anything yet.", steps: ["Read notes stored in this browser"], kind: "local", what: "Read notes" }; } },
-  { re: /\b(status|system|battery|how are you)\b/i, run: () => ({ text: `All systems steady. ${navigator.onLine ? "Network is online" : "Network is offline"}, ${navigator.hardwareConcurrency || "several"} CPU threads available. My brain isn't connected yet, so I can only run local skills.`, steps: ["Read network state", "Read CPU thread count"], kind: "local", what: "Checked system status" }) },
-  { re: /^(open|launch|khol(o)?)\s+(.+)/i, run: (m) => {
-      const name = m[3].trim().toLowerCase(), url = SITES[name] || (/\.\w{2,}$/.test(name) ? "https://" + name.replace(/^https?:\/\//, "") : null);
-      if (!url) return { text: `I don't know where "${esc(m[3])}" is yet. Try a site name like github.com.`, steps: [], kind: "local", what: "Couldn't resolve a site" };
-      return { text: `Ready to open <b>${esc(url)}</b>.`, steps: ["Matched site name", "Waiting for your approval"], kind: "write", what: `Open ${url}`, confirm: { label: `Open <code>${esc(url)}</code> in a new tab?`, go: () => { open(url, "_blank", "noopener"); log(`Opened ${url}`, "write"); } } };
-    } },
-  { re: /^(search|google|dhoondo)\s+(for\s+)?(.+)/i, run: (m) => { const url = "https://www.google.com/search?q=" + encodeURIComponent(m[3]); return { text: `Ready to search the web for <b>${esc(m[3])}</b>.`, steps: ["Built a search URL", "Waiting for your approval"], kind: "write", what: "Web search", confirm: { label: `Search Google for <code>${esc(m[3])}</code>?`, go: () => { open(url, "_blank", "noopener"); log(`Searched: ${m[3]}`, "write"); } } }; } },
-  { re: /\b(hello|hi|namaste|hey)\b/i, run: () => ({ text: "Namaste. I'm SAARTHI. I can tell the time, keep notes, open sites and check this device. Connect my brain later and I'll do much more.", steps: [], kind: "local", what: "Greeted you" }) },
-  { re: /\b(help|what can you do|commands)\b/i, run: () => ({ text: "Try: <b>what time is it</b>, <b>remember to call Ravi at 5</b>, <b>open github</b>, <b>search LoRA rank</b>, <b>system status</b>. Press <b>Ctrl+K</b> for every command.", steps: [], kind: "local", what: "Listed commands" }) },
+  { re: /\b(status|system|battery|how are you)\b/i, run: () => ({ text: `All systems steady, but my brain is offline. ${navigator.onLine ? "Network is online" : "Network is offline"}.`, steps: ["Read network state"], kind: "local", what: "Checked system status" }) },
+  { re: /\b(hello|hi|namaste|hey)\b/i, run: () => ({ text: "Namaste. My brain is offline right now, so I can tell the time, keep notes, open sites and search.", steps: [], kind: "local", what: "Greeted you" }) },
 ];
+function confirmOpen(url) { return { label: `Open <code>${esc(url)}</code> in a new tab?`, go: () => { open(url, "_blank", "noopener"); log(`Opened ${url}`, "write"); } }; }
+function confirmSearch(q) { return { label: `Search Google for <code>${esc(q)}</code>?`, go: () => { open("https://www.google.com/search?q=" + encodeURIComponent(q), "_blank", "noopener"); log(`Searched: ${q}`, "write"); } }; }
+
+function addConfirm(box, c) {
+  const wrap = document.createElement("div");
+  wrap.className = "confirm";
+  wrap.innerHTML = `<p>${c.label}</p><div class="row"><button class="btn go">Approve</button><button class="btn">Cancel</button></div>`;
+  box.appendChild(wrap);
+  const [go, no] = $$(".btn", wrap);
+  go.onclick = () => { c.go(); wrap.innerHTML = `<p>Done.</p>`; };
+  no.onclick = () => { wrap.innerHTML = `<p>Cancelled.</p>`; log("Cancelled an action", "local"); };
+}
+function stepsHtml(steps) {
+  return steps.length ? `<details><summary>${steps.length} step${steps.length > 1 ? "s" : ""}</summary><ol>${steps.map((s) => `<li>${esc(s)}</li>`).join("")}</ol></details>` : "";
+}
+function localReply(res) {
+  const box = say("sa", res.text, stepsHtml(res.steps));
+  log(res.what, res.kind, res.detail);
+  if (res.confirm) addConfirm(box, res.confirm);
+  speak(res.text);
+}
+function remember(role, content) {
+  history.push({ role, content }); history = history.slice(-20); store.set("history", history);
+}
+
 async function ask(text) {
   text = text.trim(); if (!text) return;
+  if (turn) { turn.abort(); turn = null; }
+  stopSpeaking();
   say("you", text);
   setState("thinking", "Working on it");
-  await new Promise((r) => setTimeout(r, motion === "full" ? 650 : 200));
-  let res = null;
-  for (const s of SKILLS) { const m = text.match(s.re); if (m) { res = s.run(m); break; } }
-  if (!res) res = { text: "My brain isn't connected yet, so I can't answer open questions. For now I can tell the time, keep notes, open sites and check this device. Say <b>help</b> to see how.", steps: ["No local skill matched"], kind: "local", what: "Couldn't answer (brain offline)" };
-  const steps = res.steps.length ? `<details><summary>${res.steps.length} step${res.steps.length > 1 ? "s" : ""}</summary><ol>${res.steps.map((s) => `<li>${esc(s)}</li>`).join("")}</ol></details>` : "";
-  const box = say("sa", res.text, steps);
-  log(res.what, res.kind, res.detail);
-  if (res.confirm) {
-    box.insertAdjacentHTML("beforeend", `<div class="confirm"><p>${res.confirm.label}</p><div class="row"><button class="btn go">Approve</button><button class="btn">Cancel</button></div></div>`);
-    const [go, no] = $$(".confirm .btn", box);
-    go.onclick = () => { res.confirm.go(); box.querySelector(".confirm").innerHTML = `<p>Done.</p>`; };
-    no.onclick = () => { box.querySelector(".confirm").innerHTML = `<p>Cancelled.</p>`; log("Cancelled an action", "local"); };
+  for (const s of COMMAND_SKILLS) {
+    const m = text.match(s.re); const res = m && s.run(m);
+    if (res) { remember("user", text); remember("assistant", res.text.replace(/<[^>]+>/g, "")); localReply(res); return; }
   }
-  speak(res.text);
+  if (!brain.checked) await checkBrain();
+  if (!brain.online) {
+    let res = null;
+    for (const s of OFFLINE_SKILLS) { const m = text.match(s.re); if (m) { res = s.run(m); break; } }
+    localReply(res || { text: "My brain is offline, so I can't answer open questions right now. Check that the server is running and the API key is set.", steps: ["Brain unreachable"], kind: "local", what: "Couldn't answer (brain offline)" });
+    return;
+  }
+  remember("user", text);
+  await think(text);
+}
+
+async function think(question, retried = false) {
+  const box = say("sa", "", "");
+  const body = document.createElement("div"); body.className = "body"; box.appendChild(body);
+  const steps = [];
+  let full = "", spoken = 0;
+  turn = new AbortController();
+  const myTurn = turn;
+  try {
+    const r = await fetch("/api/chat", {
+      method: "POST", signal: turn.signal,
+      headers: { "content-type": "application/json", "x-saarthi-key": store.get("key", "") },
+      body: JSON.stringify({ messages: history, notes: store.get("notes", []).map((n) => n.text), lang }),
+    });
+    if (r.status === 401) { box.remove(); turn = null; history.pop(); unlockCard(question); return; }
+    if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.detail || `Server error ${r.status}`); }
+    const reader = r.body.getReader(), dec = new TextDecoder();
+    let buf = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let i;
+      while ((i = buf.indexOf("\n\n")) >= 0) {
+        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 2);
+        if (!line.startsWith("data:")) continue;
+        const ev = JSON.parse(line.slice(5));
+        if (ev.type === "delta") {
+          full += ev.text;
+          body.innerHTML = fmt(full);
+          $("#convo").scrollTop = $("#convo").scrollHeight;
+          // speak each finished sentence while the rest is still arriving
+          const re = /[^.!?।\n]+[.!?।]+["')]?(\s|$)|[^\n]+\n/g;
+          re.lastIndex = spoken; let m;
+          while ((m = re.exec(full)) && m.index === spoken) { speakPart(m[0]); spoken = re.lastIndex; }
+          if (state === "thinking" && !speech.queue) setState("thinking", "Answering");
+        } else if (ev.type === "tool") {
+          const label = `${TOOL_LABEL[ev.name] || "Looking up"}: ${ev.arg}`;
+          steps.push(label); setState("thinking", label + "…"); log(label, "read");
+        } else if (ev.type === "action") {
+          if (ev.name === "remember") { saveNote(ev.arg); steps.push(`Saved a note: ${ev.arg}`); log("Saved a note", "local", ev.arg); }
+          else if (ev.name === "open") { const url = openSite(ev.arg); if (url) { addConfirm(box, confirmOpen(url)); log(`Open ${url}`, "write"); } }
+          else if (ev.name === "search") { addConfirm(box, confirmSearch(ev.arg)); log("Web search", "write", ev.arg); }
+        } else if (ev.type === "done") {
+          if (ev.model) { steps.push(`Answered by ${ev.model}`); chip("ok", ev.model.split("/").pop().replace(/:free$/, "").slice(0, 22)); }
+        } else if (ev.type === "error") {
+          throw new Error(ev.message);
+        }
+      }
+    }
+    if (full.slice(spoken).trim()) speakPart(full.slice(spoken));
+    if (!full.trim()) body.innerHTML = fmt("I've got nothing to add to that.");
+    if (steps.length) box.insertAdjacentHTML("beforeend", stepsHtml(steps));
+    remember("assistant", full.trim());
+    log("Answered", "read", question.slice(0, 60));
+  } catch (e) {
+    if (e.name === "AbortError") { body.insertAdjacentHTML("beforeend", `<p class="muted">Stopped.</p>`); return; }
+    history.pop(); store.set("history", history);
+    body.innerHTML = `<p class="err">${esc(e.message || "Couldn't reach my brain.")}</p>`;
+    setState("error", "The brain didn't answer. Try again in a moment.");
+    log("Brain error", "local", e.message);
+    if (/Failed to fetch|NetworkError/i.test(e.message)) { brain.online = false; chip("err", "Offline"); }
+    return;
+  } finally {
+    if (turn === myTurn) turn = null;
+  }
+  if (!speech.queue) setState("idle");
+}
+
+function unlockCard(question) {
+  const box = say("sa", "My brain is locked. Enter your passcode once; this browser will remember it.");
+  box.insertAdjacentHTML("beforeend", `<form class="unlock"><label class="sr" for="pass">Passcode</label><input id="pass" type="password" autocomplete="current-password" placeholder="Passcode"><button class="btn go">Unlock</button></form>`);
+  const f = box.querySelector("form");
+  f.querySelector("input").focus();
+  setState("idle", "Waiting for your passcode");
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    const key = f.querySelector("input").value;
+    const r = await fetch("/api/unlock", { method: "POST", headers: { "x-saarthi-key": key } }).catch(() => null);
+    if (r?.ok) {
+      store.set("key", key); f.remove(); box.insertAdjacentHTML("beforeend", `<p>Unlocked.</p>`); chip("ok", "Online"); log("Unlocked the brain", "local");
+      remember("user", question); setState("thinking"); think(question);
+    } else {
+      f.querySelector("input").value = ""; f.querySelector("input").placeholder = r?.status === 429 ? "Too many tries. Wait 10 min" : "Wrong passcode, try again";
+    }
+  };
 }
 $("#ask").addEventListener("submit", (e) => { e.preventDefault(); const v = $("#q").value; $("#q").value = ""; if (v.startsWith("/")) { openPalette(v.slice(1)); return; } ask(v); });
 
@@ -270,7 +443,7 @@ const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let rec = null, stream = null, heard = "";
 async function startListening() {
   if (state === "listening") return;
-  speechSynthesis?.cancel();
+  stopSpeaking(); if (turn) { turn.abort(); turn = null; }
   setState("listening");
   $("#mic").setAttribute("aria-pressed", "true");
   $("#chip-mic i").className = "live"; $("#chip-mic em").textContent = "Live";
@@ -282,7 +455,7 @@ async function startListening() {
   } catch { setState("error", "Microphone blocked. Allow it in the address bar, or type instead."); stopMic(); return; }
   if (SR) {
     heard = "";
-    rec = new SR(); rec.lang = "en-IN"; rec.interimResults = true; rec.continuous = true;
+    rec = new SR(); rec.lang = lang; rec.interimResults = true; rec.continuous = true;
     rec.onresult = (e) => { heard = [...e.results].map((r) => r[0].transcript).join(" "); $("#state-sub").textContent = heard.slice(-60) || "…"; };
     rec.onerror = () => {};
     try { rec.start(); } catch { /* already started */ }
@@ -307,7 +480,7 @@ $("#mic").addEventListener("pointerleave", () => { if (state === "listening") st
 addEventListener("keydown", (e) => {
   const typing = /INPUT|TEXTAREA/.test(document.activeElement?.tagName) && document.activeElement.id !== "pal-q" ? true : document.activeElement?.id === "pal-q";
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); openPalette(); return; }
-  if (e.key === "Escape") { if (!$("#palette").hidden) closePalette(); else { speechSynthesis?.cancel(); if (state === "listening") { rec?.abort?.(); rec = null; stopMic(); } setState("idle"); } return; }
+  if (e.key === "Escape") { if (!$("#palette").hidden) closePalette(); else { stopSpeaking(); if (turn) { turn.abort(); turn = null; } if (state === "listening") { rec?.abort?.(); rec = null; stopMic(); } setState("idle"); } return; }
   if (e.code === "Space" && !typing && !e.repeat) { e.preventDefault(); startListening(); }
   if (e.key === "/" && !typing) { e.preventDefault(); $("#q").focus(); }
 });
@@ -315,9 +488,10 @@ addEventListener("keyup", (e) => { if (e.code === "Space" && state === "listenin
 
 // ---------------- command palette ----------------
 const COMMANDS = [
-  { name: "Ask: what time is it", key: "T", run: () => ask("what time is it") },
-  { name: "Ask: today's date", key: "D", run: () => ask("what is today's date") },
-  { name: "System status", key: "S", run: () => ask("system status") },
+  { name: "Ask: what time is it", key: "T", run: () => ask("What time is it?") },
+  { name: "Ask: today's date", key: "D", run: () => ask("What is today's date?") },
+  { name: "Ask: brief me", key: "B", run: () => ask("Brief me: today's date, the weather in Bhubaneswar and the top Indian headline.") },
+  { name: "System status", key: "S", run: () => ask("How are your systems? Give me a one-line status.") },
   { name: "Show my notes", key: "N", run: () => ask("what do you remember") },
   { name: "Open GitHub", key: "G", run: () => ask("open github") },
   { name: "Open Gmail", key: "M", run: () => ask("open gmail") },
@@ -325,7 +499,13 @@ const COMMANDS = [
   { name: "Motion: full", key: "", run: () => setMotion("full") },
   { name: "Motion: reduced", key: "", run: () => setMotion("reduced") },
   { name: "Motion: still", key: "", run: () => setMotion("off") },
-  { name: "Clear conversation", key: "", run: () => { $("#convo").innerHTML = ""; } },
+  { name: "Ask: weather in Bhubaneswar", key: "W", run: () => ask("What's the weather in Bhubaneswar today?") },
+  { name: "Ask: today's headlines", key: "H", run: () => ask("Give me today's top 3 headlines in India") },
+  { name: "Language: English", key: "", run: () => setLang("en-IN") },
+  { name: "Language: Hindi", key: "", run: () => setLang("hi-IN") },
+  { name: "Language: Odia", key: "", run: () => setLang("or-IN") },
+  { name: "Clear conversation", key: "", run: () => { $("#convo").innerHTML = ""; history = []; store.set("history", []); log("Cleared the conversation", "local"); } },
+  { name: "Lock the brain on this browser", key: "", run: () => { store.set("key", ""); checkBrain(); log("Forgot the passcode", "local"); } },
   { name: "Replay start-up", key: "", run: () => boot(true) },
 ];
 let palSel = 0, palItems = COMMANDS;
@@ -346,7 +526,8 @@ $("#pal-q").addEventListener("keydown", (e) => {
 $("#pal-list").addEventListener("click", (e) => { const li = e.target.closest("[data-i]"); if (li) { const c = palItems[+li.dataset.i]; closePalette(); c.run(); } });
 $("#palette").addEventListener("click", (e) => { if (e.target.id === "palette") closePalette(); });
 $("#open-palette").onclick = () => openPalette();
-$("#quick").innerHTML = COMMANDS.slice(0, 6).map((c, i) => `<button data-q="${i}"><b>${esc(c.key || "")}</b>${esc(c.name.replace(/^Ask: /, ""))}</button>`).join("");
+const QUICK = ["B", "W", "H", "T", "N", "G"].map((k) => COMMANDS.findIndex((c) => c.key === k)).filter((i) => i >= 0);
+$("#quick").innerHTML = QUICK.map((i) => `<button data-q="${i}"><b>${esc(COMMANDS[i].key)}</b>${esc(COMMANDS[i].name.replace(/^Ask: /, ""))}</button>`).join("");
 $("#quick").addEventListener("click", (e) => { const b = e.target.closest("[data-q]"); if (b) COMMANDS[+b.dataset.q].run(); });
 
 function setMotion(m) {
@@ -362,14 +543,14 @@ function boot(force) {
   if (!force && (motion !== "full" || store.get("booted", false) && sessionStorage.getItem("saarthi:seen"))) { el.classList.add("done"); return; }
   try { sessionStorage.setItem("saarthi:seen", "1"); } catch { /* ignore */ }
   el.classList.remove("done");
-  const lines = ["Waking the console", "Reading device clock (IST)", "Checking network", "Loading local skills: time · notes · open · search", "Brain: not connected (later step)", "Ready"];
+  const lines = ["Waking the console", "Reading device clock (IST)", "Checking network", "Loading local skills: notes · open · search", "Connecting the brain", "Ready"];
   const log = $("#boot-log"); log.innerHTML = "";
   let i = 0, done = false;
   const finish = () => { if (done) return; done = true; el.classList.add("done"); store.set("booted", true); };
   const step = () => {
     if (done) return;
     if (i >= lines.length) { setTimeout(finish, 350); return; }
-    log.insertAdjacentHTML("beforeend", `<li>${lines[i]} ${i === 4 ? "<span style='color:var(--warn)'>· later</span>" : "<span>· ok</span>"}</li>`);
+    log.insertAdjacentHTML("beforeend", `<li>${lines[i]} <span>· ok</span></li>`);
     i++; setTimeout(step, 230);
   };
   step();
@@ -386,6 +567,12 @@ agenda(); setInterval(agenda, 60000);
 memory();
 size(); raf = requestAnimationFrame(loop);
 boot();
-say("sa", "Namaste. I'm SAARTHI, your console. Hold <b>Space</b> to talk, type below, or press <b>Ctrl+K</b> for commands.");
+setLang(lang);
+checkBrain().then((on) => {
+  const n = new Date(new Date().toLocaleString("en-US", { timeZone: TZ })).getHours();
+  const hello = n < 12 ? "Good morning" : n < 17 ? "Good afternoon" : "Good evening";
+  say("sa", on ? `${hello}. SAARTHI online. Hold <b>Space</b> to talk, type below, or press <b>Ctrl+K</b> for commands.`
+    : `${hello}. My brain is offline, so I'm running local skills only: notes, open and search. Start the server to bring me fully online.`);
+});
 log("Console started", "local");
 if ("speechSynthesis" in window) speechSynthesis.onvoiceschanged = () => {};
