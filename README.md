@@ -1,6 +1,6 @@
 # SAARTHI
 
-Babrit's personal AI assistant, in the spirit of JARVIS: *Parivaar ka JARVIS*. Version 0.3 adds a fast brain (Groq) and **Kavach**, the family scam shield.
+Babrit's personal AI assistant, in the spirit of JARVIS: *Parivaar ka JARVIS*. Version 0.4 adds family logins, memory that syncs between your phone and PC, and Kavach alerts to your phone when family gets a risky message.
 
 ## What it does now
 
@@ -9,11 +9,12 @@ Babrit's personal AI assistant, in the spirit of JARVIS: *Parivaar ka JARVIS*. V
 - **Knows what's happening.** Live tools with no API keys: weather (Open-Meteo), Indian headlines
   (Google News), Wikipedia, and a quick web lookup. Every lookup shows in Activity.
 - **Asks before acting.** It can offer to open a site or run a search; nothing happens until you press
-  Approve. "Remember …" saves a note in your browser only, and SAARTHI uses those notes as memory.
+  Approve. "Remember …" saves a note to your memory, which syncs to every device you log in on.
 - **Speaks your languages.** English, Hindi, Hinglish and Odia. Pick the language you're speaking under
   Display & voice so the microphone listens for it. Replies are read aloud when your computer has a
   voice for that language (Windows has English India and Hindi; Odia replies show as text).
-- **Locked to you.** A passcode protects the brain, so nobody else can use your API quota.
+- **Logins for the family.** You log in with your passcode; Maa and Bapa log in with their name and a PIN you set.
+  Each person has their own notes and conversation. PINs are stored only as scrypt hashes.
 - **Works offline too.** If the server is down, notes, open and search still work on the device.
 
 ## Kavach: is this a scam?
@@ -29,6 +30,18 @@ do now, a one-tap **Call 1930**, a ready-to-paste report for cybercrime.gov.in, 
 - On an Android phone (after deploying to Render): open your SAARTHI address in Chrome, menu > **Install app**.
   Then in WhatsApp/SMS, long-press a message > **Share** > **SAARTHI** and Kavach checks it straight away.
 
+## Family and alerts (v0.4)
+
+1. Log in as yourself. In **Family & alerts**, add each family member with a name and a 4-8 digit PIN.
+2. On their phone: open your SAARTHI address in Chrome, menu > **Install app**, then tap **Family** and log in. It stays
+   logged in for 90 days.
+3. On your own phone, tap **Get Kavach alerts on this device** and allow notifications.
+4. When they check a message with Kavach and it comes out High risk or Suspicious, your phone gets a notification and the
+   alert shows in the panel. Only the verdict is stored (risk, scam type, one line), never the message itself.
+
+Memory lives in a free Neon Postgres database (`DATABASE_URL`). Without it, SAARTHI uses a local file `saarthi.db`
+on your PC, and if the database can't be reached it still answers, with notes kept in the browser.
+
 ## Run it on your PC (Windows)
 
 1. Get free keys at console.groq.com/keys (main brain) and openrouter.ai/keys (backup).
@@ -40,7 +53,7 @@ do now, a one-tap **Call 1930**, a ready-to-paste report for cybercrime.gov.in, 
 ## Put it online (Render, free)
 
 New → Blueprint → pick this repo. Render reads `render.yaml` and asks for three secrets:
-`GROQ_API_KEY`, `OPENROUTER_API_KEY` and `SAARTHI_PASSCODE`. The free plan sleeps after 15 minutes idle, so the first
+`GROQ_API_KEY`, `OPENROUTER_API_KEY`, `SAARTHI_PASSCODE` and `DATABASE_URL` (your Neon connection string). The free plan sleeps after 15 minutes idle, so the first
 reply after a break takes about a minute.
 
 ## How the brain works

@@ -7,6 +7,11 @@ const store = {
   get(k, d) { try { return JSON.parse(localStorage.getItem("saarthi:" + k)) ?? d; } catch { return d; } },
   set(k, v) { try { localStorage.setItem("saarthi:" + k, JSON.stringify(v)); } catch { /* private mode */ } },
 };
+// who is using SAARTHI: a login session (owner or family), or the older owner passcode
+const auth = () => ({ "x-saarthi-session": store.get("session", ""), "x-saarthi-key": store.get("key", "") });
+const api = (path, opts = {}) => fetch(path, { ...opts, headers: { "content-type": "application/json", ...auth(), ...(opts.headers || {}) } });
+let me = null; // { name, role, memory } once logged in
+const synced = () => !!me && me.memory !== "off";
 const TZ = "Asia/Kolkata";
 const fmtTime = (d, s = false) => d.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", ...(s ? { second: "2-digit" } : {}), hour12: false, timeZone: TZ });
 const sysReduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -188,8 +193,18 @@ function memory() {
   const notes = store.get("notes", []);
   $("#mem-count").textContent = `${notes.length} note${notes.length === 1 ? "" : "s"}`;
   $("#memory").innerHTML = notes.length ? notes.slice().reverse().map((n, i) => `<li><span>${esc(n.text)}</span><button data-del="${notes.length - 1 - i}" aria-label="Forget this note">Forget</button></li>`).join("") : `<li class="empty">Nothing yet</li>`;
+  $("#mem-hint").textContent = synced() ? `Say or type "remember …". Synced to every device ${me.role === "owner" ? "you" : me.name} log${me.role === "owner" ? "" : "s"} in on.` : `Say or type "remember …". Saved in this browser only.`;
 }
-$("#memory").addEventListener("click", (e) => { const b = e.target.closest("[data-del]"); if (!b) return; const n = store.get("notes", []); const [gone] = n.splice(+b.dataset.del, 1); store.set("notes", n); memory(); log("Forgot a note", "local", gone?.text); });
+async function refreshNotes() {
+  if (!synced()) return;
+  try { const r = await api("/api/notes"); if (r.ok) { store.set("notes", (await r.json()).notes); memory(); } } catch { /* offline: keep the copy we have */ }
+}
+$("#memory").addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-del]"); if (!b) return;
+  const n = store.get("notes", []); const [gone] = n.splice(+b.dataset.del, 1); store.set("notes", n); memory();
+  if (synced() && gone?.id) { const r = await api(`/api/notes/${gone.id}`, { method: "DELETE" }).catch(() => null); if (r?.ok) { store.set("notes", (await r.json()).notes); memory(); } }
+  log("Forgot a note", "local", gone?.text);
+});
 
 // activity log: every action, with whether it only read, wrote, or stayed on this device
 function log(what, kind = "read", detail = "") {
@@ -294,7 +309,7 @@ function speakPart(text) {
   text = text.replace(/<[^>]+>/g, "").replace(/[*_`#]/g, "").trim();
   if (!text || !voiceOut) return;
   const gen = speech.gen, sv = serverVoiceFor(text);
-  const audio = sv ? fetch("/api/speak", { method: "POST", headers: { "content-type": "application/json", "x-saarthi-key": store.get("key", "") }, body: JSON.stringify({ text, voice: sv }) })
+  const audio = sv ? fetch("/api/speak", { method: "POST", headers: { "content-type": "application/json", ...auth() }, body: JSON.stringify({ text, voice: sv }) })
     .then((r) => (r.ok ? r.blob() : null)).catch(() => null) : Promise.resolve(null);
   speech.queue++;
   setState("speaking");
@@ -334,9 +349,9 @@ async function checkBrain() {
     const r = await fetch("/api/status", { cache: "no-store" });
     if (!r.ok) throw new Error();
     const j = await r.json();
-    brain.online = j.brain; brain.locked = j.locked; brain.checked = true;
+    brain.online = j.brain; brain.locked = j.locked; brain.checked = true; brain.memory = j.memory; OWNER_NAME = j.owner || OWNER_NAME;
     if (!j.brain) chip("err", "No API key");
-    else if (j.locked && !store.get("key", "")) chip("warn", "Locked");
+    else if (j.locked && !store.get("key", "") && !store.get("session", "")) chip("warn", "Locked");
     else chip("ok", j.mock ? "Mock mode" : "Online");
   } catch {
     brain.online = false; brain.checked = true;
@@ -344,12 +359,157 @@ async function checkBrain() {
   }
   return brain.online;
 }
+
+// ---------------- accounts: owner + family, synced memory, Kavach alerts ----------------
+let OWNER_NAME = "Babrit";
+function userChip() {
+  const c = $("#chip-user");
+  c.querySelector("i").className = me ? "ok" : "warn";
+  c.querySelector("b").textContent = me ? (me.role === "owner" ? "Owner" : "Family") : "User";
+  c.querySelector("em").textContent = me ? me.name : "Log in";
+}
+async function loadMe(fresh = false) {
+  try {
+    const r = await api("/api/me");
+    if (r.status === 401) { me = null; store.set("session", ""); }
+    else if (r.ok) me = await r.json();
+  } catch { /* offline: keep going with what this device has */ }
+  if (me && synced() && store.get("key", "") && !store.get("session", "")) { // upgrade an old passcode login to a session
+    const r = await fetch("/api/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ passcode: store.get("key", "") }) }).catch(() => null);
+    if (r?.ok) { store.set("session", (await r.json()).token); store.set("key", ""); }
+  }
+  userChip();
+  $("#panel-family").hidden = me?.role !== "owner" || !synced();
+  if (synced()) {
+    const local = store.get("notes", []).filter((n) => !n.id); // notes saved before memory synced: move them up once
+    for (const n of local) await api("/api/notes", { method: "POST", body: JSON.stringify({ text: n.text.slice(0, 300) }) }).catch(() => null);
+    await refreshNotes();
+    try {
+      const r = await api("/api/history");
+      if (r.ok) {
+        history = (await r.json()).history; store.set("history", history);
+        if (fresh || !$("#convo .msg.you")) showPast();
+      }
+    } catch { /* ignore */ }
+    if (me.role === "owner") { loadFamily(); loadAlerts(); }
+  } else memory();
+  return me;
+}
+function showPast() { // the last few lines from any device, so you can pick up where you left off
+  const last = history.slice(-4);
+  if (!last.length) return;
+  const first = $("#convo").firstChild;
+  const frag = document.createDocumentFragment();
+  for (const t of last) {
+    const d = document.createElement("div");
+    d.className = `msg past ${t.role === "user" ? "you" : "sa"}`;
+    d.innerHTML = t.role === "user" ? esc(t.content) : `<span class="who">SAARTHI · earlier</span><div class="body">${fmt(t.content)}</div>`;
+    frag.appendChild(d);
+  }
+  $("#convo").insertBefore(frag, first);
+}
+async function logout(switchUser = false) {
+  await fetch("/api/logout", { method: "POST", headers: auth() }).catch(() => {});
+  ["session", "key"].forEach((k) => store.set(k, ""));
+  store.set("notes", []); store.set("history", []); history = [];
+  me = null; userChip(); memory();
+  $("#panel-family").hidden = true; $("#convo").innerHTML = "";
+  log("Logged out on this device", "local");
+  await checkBrain();
+  if (brain.locked || switchUser) unlockCard(null);
+}
+$("#chip-user").onclick = () => {
+  if (!me) { unlockCard(null); return; }
+  const box = say("sa", `You're using SAARTHI as <b>${esc(me.name)}</b>${me.role === "owner" ? " (owner)" : ""}. Memory: ${synced() ? "synced across devices" : "this browser only"}.`);
+  box.insertAdjacentHTML("beforeend", `<div class="row kv-actions"><button class="btn" data-a="switch">Switch user</button><button class="btn" data-a="out">Log out</button></div>`);
+  box.querySelector('[data-a="switch"]').onclick = () => logout(true);
+  box.querySelector('[data-a="out"]').onclick = () => logout();
+};
+
+// owner: family logins
+async function loadFamily() {
+  const r = await api("/api/family").catch(() => null);
+  if (!r?.ok) return;
+  const fam = (await r.json()).family;
+  $("#family").innerHTML = fam.length ? fam.map((u) => `<li><span>${esc(u.name)}</span><button data-rm="${u.id}" data-name="${esc(u.name)}" aria-label="Remove ${esc(u.name)}">Remove</button></li>`).join("") : `<li class="empty">No family logins yet. Add Maa and Bapa below.</li>`;
+}
+$("#family").addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-rm]"); if (!b) return;
+  if (b.dataset.confirm !== "1") { b.dataset.confirm = "1"; b.textContent = "Tap again to remove"; return; }
+  await api(`/api/family/${b.dataset.rm}`, { method: "DELETE" }).catch(() => null);
+  log(`Removed ${b.dataset.name}'s login`, "local"); loadFamily();
+});
+$("#fam-add").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const name = $("#fam-name").value.trim(), pin = $("#fam-pin").value.trim();
+  const r = await api("/api/family", { method: "POST", body: JSON.stringify({ name, pin }) }).catch(() => null);
+  if (r?.ok) {
+    $("#fam-name").value = ""; $("#fam-pin").value = "";
+    say("sa", `Added <b>${esc(name)}</b>. On their phone: open SAARTHI, tap <b>Family</b>, type <b>${esc(name)}</b> and the PIN you chose.`);
+    log(`Added ${name}'s login`, "local"); loadFamily();
+  } else {
+    const j = r ? await r.json().catch(() => ({})) : {};
+    say("sa", `<p class="err">${esc(typeof j.detail === "string" ? j.detail : "Use a name and a 4-8 digit PIN.")}</p>`);
+  }
+});
+
+// owner: Kavach alerts from family
+const announced = new Set(store.get("announced", []));
+async function loadAlerts() {
+  if (me?.role !== "owner" || !synced()) return;
+  const r = await api("/api/alerts?all=true").catch(() => null);
+  if (!r?.ok) return;
+  const all = (await r.json()).alerts, fresh = all.filter((a) => !a.seen);
+  $("#alert-count").textContent = fresh.length ? `${fresh.length} new` : "no new alerts";
+  const when = (t) => new Date(t * 1000).toLocaleString("en-IN", { timeZone: TZ, day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false });
+  $("#alerts").innerHTML = all.length ? all.slice(0, 8).map((a) => `<li class="${a.risk === "high" ? "high" : ""}"><time>${when(a.created)}</time><b>${esc(a.name)}: ${a.risk === "high" ? "HIGH RISK" : "Suspicious"}${a.scam_type ? ` · ${esc(a.scam_type)}` : ""}</b><span>${esc(a.headline || "")}</span>${a.seen ? "" : `<br><button class="seen" data-seen="${a.id}">Mark as handled</button>`}</li>`).join("")
+    : `<li class="empty">Nothing flagged. When family checks a risky message with Kavach, it shows here.</li>`;
+  for (const a of fresh) {
+    if (announced.has(a.id)) continue;
+    announced.add(a.id);
+    const d = say("sa", `<b>Kavach alert.</b> ${esc(a.name)} checked a ${a.risk === "high" ? "<b>high-risk</b>" : "suspicious"} message${a.scam_type ? ` (${esc(a.scam_type)})` : ""} at ${when(a.created)}. ${esc(a.headline || "")} Call ${esc(a.name)} and make sure they don't pay or share any code.`);
+    d.classList.add("alert-msg");
+    speakPart(`Kavach alert. ${a.name} checked a ${a.risk === "high" ? "high risk" : "suspicious"} message. Please call ${a.name}.`);
+  }
+  store.set("announced", [...announced].slice(-100));
+}
+$("#alerts").addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-seen]"); if (!b) return;
+  await api("/api/alerts/seen", { method: "POST", body: JSON.stringify({ ids: [+b.dataset.seen] }) }).catch(() => null);
+  loadAlerts();
+});
+setInterval(() => { if (document.visibilityState === "visible") loadAlerts(); }, 60000);
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") loadAlerts(); });
+
+// owner: phone notifications
+const b64ToBytes = (b64) => { const s = atob((b64 + "=".repeat((4 - (b64.length % 4)) % 4)).replace(/-/g, "+").replace(/_/g, "/")); return Uint8Array.from(s, (c) => c.charCodeAt(0)); };
+$("#push-on").onclick = async () => {
+  const btn = $("#push-on"), note = (t) => { btn.textContent = t; };
+  try {
+    if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) { note("This browser can't show alerts. Use Chrome, or install SAARTHI first"); return; }
+    if ((await Notification.requestPermission()) !== "granted") { note("Notifications are blocked. Allow them in site settings, then tap again"); return; }
+    const reg = await navigator.serviceWorker.ready;
+    const { key } = await (await fetch("/api/push/key")).json();
+    if (!key) { note("Alerts aren't set up on the server yet"); return; }
+    const old = await reg.pushManager.getSubscription(); if (old) await old.unsubscribe();
+    const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(key) });
+    const r = await api("/api/push/subscribe", { method: "POST", body: JSON.stringify({ subscription: sub.toJSON() }) });
+    if (!r.ok) throw new Error(`server said ${r.status}`);
+    const t = await (await api("/api/push/test", { method: "POST" })).json();
+    note(t.sent ? "Alerts are on ✓ (a test alert was sent)" : "Saved, but the test alert didn't go through");
+    store.set("pushOn", true); log("Turned on Kavach alerts on this device", "local");
+  } catch (e) { note(`Couldn't turn alerts on: ${e.message}`); }
+};
+if (store.get("pushOn", false)) $("#push-on").textContent = "Alerts are on ✓ (tap to re-check)";
+
 const TOOL_LABEL = { weather: "Checking the weather", news: "Reading the headlines", wiki: "Looking it up on Wikipedia", web: "Searching the web" };
 
 // ---------------- local skills: instant, private, and the fallback when the brain is offline ----------------
 const SITES = { youtube: "https://youtube.com", github: "https://github.com", gmail: "https://mail.google.com", google: "https://google.com", linkedin: "https://linkedin.com", render: "https://dashboard.render.com", claude: "https://claude.ai", whatsapp: "https://web.whatsapp.com", calendar: "https://calendar.google.com", drive: "https://drive.google.com" };
 function saveNote(text) {
   const n = store.get("notes", []); n.push({ text, at: Date.now() }); store.set("notes", n); memory();
+  if (synced()) api("/api/notes", { method: "POST", body: JSON.stringify({ text: text.slice(0, 300) }) })
+    .then(async (r) => { if (r.ok) { store.set("notes", (await r.json()).notes); memory(); } }).catch(() => {});
 }
 function openSite(name) {
   name = name.trim().replace(/[.!?]$/, "").toLowerCase();
@@ -357,8 +517,8 @@ function openSite(name) {
 }
 const COMMAND_SKILLS = [ // exact commands: handled on the device even when the brain is online
   { re: /^(kavach|scam check|check (this|a message)|is this (a )?scam\??)[:\s-]*([\s\S]*)$/i, run: (m) => { m[4].trim() ? runKavach({ text: m[4] }) : kavachCard(); return { silent: true }; } },
-  { re: /^(remember|note|yaad rakh(o|na)?)\s+(that\s+)?(.+)/i, run: (m) => { saveNote(m[4]); return { text: `Noted. I'll remember that ${esc(m[4])}.`, steps: ["Saved a note in this browser"], kind: "local", what: "Saved a note", detail: m[4] }; } },
-  { re: /^(what do you remember|show (me )?my notes|my notes)\??$/i, run: () => { const n = store.get("notes", []); return { text: n.length ? `You asked me to remember: ${n.map((x) => esc(x.text)).join("; ")}.` : "You haven't asked me to remember anything yet.", steps: ["Read notes stored in this browser"], kind: "local", what: "Read notes" }; } },
+  { re: /^(remember|note|yaad rakh(o|na)?)\s+(that\s+)?(.+)/i, run: (m) => { saveNote(m[4]); return { text: `Noted. I'll remember that ${esc(m[4])}.`, steps: [synced() ? "Saved to your memory (all your devices)" : "Saved a note in this browser"], kind: "local", what: "Saved a note", detail: m[4] }; } },
+  { re: /^(what do you remember|show (me )?my notes|my notes)\??$/i, run: () => { const n = store.get("notes", []); return { text: n.length ? `You asked me to remember: ${n.map((x) => esc(x.text)).join("; ")}.` : "You haven't asked me to remember anything yet.", steps: [synced() ? "Read your synced notes" : "Read notes stored in this browser"], kind: "local", what: "Read notes" }; } },
   { re: /^(open|launch|khol(o)?)\s+(\S+(\s\S+)?)$/i, run: (m) => { const url = openSite(m[3]); if (!url) return null; return { text: `Ready to open <b>${esc(url)}</b>.`, steps: ["Matched site name", "Waiting for your approval"], kind: "write", what: `Open ${url}`, confirm: confirmOpen(url) }; } },
   { re: /^(search|google|dhoondo)\s+(for\s+)?(.+)/i, run: (m) => ({ text: `Ready to search the web for <b>${esc(m[3])}</b>.`, steps: ["Built a search URL", "Waiting for your approval"], kind: "write", what: "Web search", confirm: confirmSearch(m[3]) }) },
 ];
@@ -427,7 +587,7 @@ async function runKavach(payload) {
   else if (payload.image) say("you", "Check this screenshot");
   const box = say("sa", "");
   try {
-    const r = await fetch("/api/kavach", { method: "POST", headers: { "content-type": "application/json", "x-saarthi-key": store.get("key", "") }, body: JSON.stringify({ ...payload, lang }) });
+    const r = await fetch("/api/kavach", { method: "POST", headers: { "content-type": "application/json", ...auth() }, body: JSON.stringify({ ...payload, lang }) });
     if (r.status === 401) { box.remove(); unlockCard(null, () => runKavach(payload)); return; }
     const v = await r.json();
     if (!r.ok || v.error) throw new Error(v.error || v.detail || `Error ${r.status}`);
@@ -439,6 +599,7 @@ async function runKavach(payload) {
       <p class="kv-head">${esc(v.headline || R.say[lang] || R.say.hinglish)}</p>
       ${v.reasons?.length ? `<h4>Why</h4><ul>${v.reasons.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
       ${flagged.length ? `<h4>Links</h4><ul>${flagged.map((l) => `<li><code>${esc(l.host)}</code>: ${esc(l.flags.join("; "))}</li>`).join("")}</ul>` : ""}
+      ${v.owner_told ? `<p class="kv-told">I've let ${esc(OWNER_NAME)} know. Don't pay or share any code until you've spoken to him.</p>` : ""}
       ${v.do_now?.length ? `<h4>Do now</h4><ol>${v.do_now.map((x) => `<li>${esc(x)}</li>`).join("")}</ol>` : ""}
       <div class="row kv-actions">
         ${v.risk !== "low" ? `<a class="btn go" href="tel:1930">Call 1930</a><button class="btn" data-k="report">Report on cybercrime.gov.in</button>` : ""}
@@ -467,11 +628,11 @@ async function ask(text) {
   text = text.trim(); if (!text) return;
   if (turn) { turn.abort(); turn = null; }
   stopSpeaking();
-  say("you", text);
+  const mine = say("you", text);
   setState("thinking", "Working on it");
   for (const s of COMMAND_SKILLS) {
     const m = text.match(s.re); const res = m && s.run(m);
-    if (res?.silent) { $("#convo").lastElementChild?.classList.contains("you") && $("#convo").lastElementChild.remove(); return; }
+    if (res?.silent) { mine.remove(); return; }
     if (res) { remember("user", text); remember("assistant", res.text.replace(/<[^>]+>/g, "")); localReply(res); return; }
   }
   if (!brain.checked) await checkBrain();
@@ -495,7 +656,7 @@ async function think(question, retried = false) {
   try {
     const r = await fetch("/api/chat", {
       method: "POST", signal: turn.signal,
-      headers: { "content-type": "application/json", "x-saarthi-key": store.get("key", "") },
+      headers: { "content-type": "application/json", ...auth() },
       body: JSON.stringify({ messages: history, notes: store.get("notes", []).map((n) => n.text), lang }),
     });
     if (r.status === 401) { box.remove(); turn = null; history.pop(); unlockCard(question); return; }
@@ -524,7 +685,7 @@ async function think(question, retried = false) {
           const label = `${TOOL_LABEL[ev.name] || "Looking up"}: ${ev.arg}`;
           steps.push(label); setState("thinking", label + "…"); log(label, "read");
         } else if (ev.type === "action") {
-          if (ev.name === "remember") { saveNote(ev.arg); steps.push(`Saved a note: ${ev.arg}`); log("Saved a note", "local", ev.arg); }
+          if (ev.name === "remember") { if (ev.saved) refreshNotes(); else saveNote(ev.arg); steps.push(`Saved a note: ${ev.arg}`); log("Saved a note", "local", ev.arg); }
           else if (ev.name === "open") { const url = openSite(ev.arg); if (url) { addConfirm(box, confirmOpen(url)); log(`Open ${url}`, "write"); } }
           else if (ev.name === "search") { addConfirm(box, confirmSearch(ev.arg)); log("Web search", "write", ev.arg); }
         } else if (ev.type === "done") {
@@ -554,22 +715,44 @@ async function think(question, retried = false) {
 }
 
 function unlockCard(question, after) {
-  const box = say("sa", "My brain is locked. Enter your passcode once; this browser will remember it.");
-  box.insertAdjacentHTML("beforeend", `<form class="unlock"><label class="sr" for="pass">Passcode</label><input id="pass" type="password" autocomplete="current-password" placeholder="Passcode"><button class="btn go">Unlock</button></form>`);
-  const f = box.querySelector("form");
-  f.querySelector("input").focus();
-  setState("idle", "Waiting for your passcode");
+  const box = say("sa", "Who's using SAARTHI? Log in once; this device will remember you.");
+  box.insertAdjacentHTML("beforeend", `<form class="login" autocomplete="on">
+    <div class="tabs" role="tablist"><button type="button" role="tab" data-m="owner" aria-selected="true">${esc(OWNER_NAME)}</button><button type="button" role="tab" data-m="family" aria-selected="false">Family</button></div>
+    <div class="pane" data-p="owner"><label class="sr" for="pass">Passcode</label><input id="pass" type="password" autocomplete="current-password" placeholder="Passcode"></div>
+    <div class="pane" data-p="family" hidden><label class="sr" for="fname">Your name</label><input id="fname" autocomplete="username" placeholder="Your name, e.g. Maa"><label class="sr" for="fpin">PIN</label><input id="fpin" type="password" inputmode="numeric" autocomplete="current-password" placeholder="PIN"></div>
+    <p class="msg-err" aria-live="polite"></p>
+    <button class="btn go">Log in</button></form>`);
+  const f = box.querySelector("form"), err = f.querySelector(".msg-err");
+  let mode = "owner";
+  $$(".tabs button", f).forEach((t) => (t.onclick = () => {
+    mode = t.dataset.m;
+    $$(".tabs button", f).forEach((x) => x.setAttribute("aria-selected", String(x === t)));
+    $$(".pane", f).forEach((p) => (p.hidden = p.dataset.p !== mode));
+    (mode === "owner" ? f.querySelector("#pass") : f.querySelector("#fname")).focus();
+  }));
+  f.querySelector("#pass").focus();
+  setState("idle", "Waiting for you to log in");
   f.onsubmit = async (e) => {
-    e.preventDefault();
-    const key = f.querySelector("input").value;
-    const r = await fetch("/api/unlock", { method: "POST", headers: { "x-saarthi-key": key } }).catch(() => null);
-    if (r?.ok) {
-      store.set("key", key); f.remove(); box.insertAdjacentHTML("beforeend", `<p>Unlocked.</p>`); chip("ok", "Online"); log("Unlocked the brain", "local");
-      if (after) { after(); return; }
-      remember("user", question); setState("thinking"); think(question);
-    } else {
-      f.querySelector("input").value = ""; f.querySelector("input").placeholder = r?.status === 429 ? "Too many tries. Wait 10 min" : "Wrong passcode, try again";
+    e.preventDefault(); err.textContent = "";
+    const body = mode === "owner" ? { passcode: f.querySelector("#pass").value } : { name: f.querySelector("#fname").value, pin: f.querySelector("#fpin").value };
+    let r = await fetch("/api/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).catch(() => null);
+    if (r?.status === 503 && mode === "owner") { // memory database not connected: fall back to the passcode alone
+      r = await fetch("/api/unlock", { method: "POST", headers: { "x-saarthi-key": body.passcode } }).catch(() => null);
+      if (r?.ok) store.set("key", body.passcode);
+    } else if (r?.ok) {
+      const j = await r.json(); store.set("session", j.token); store.set("key", "");
     }
+    if (!r?.ok) {
+      const j = r ? await r.json().catch(() => ({})) : {};
+      err.textContent = !r ? "Can't reach SAARTHI. Check the internet." : j.detail || "That didn't match, try again";
+      if (r?.status === 503) err.textContent = "Family logins need the memory database. Ask Babrit to check it.";
+      return;
+    }
+    f.remove(); box.insertAdjacentHTML("beforeend", `<p>Logged in.</p>`); chip("ok", "Online");
+    await loadMe(true);
+    log(`Logged in as ${me?.name || OWNER_NAME}`, "local");
+    if (after) { after(); return; }
+    if (question) { remember("user", question); setState("thinking"); think(question); }
   };
 }
 $("#ask").addEventListener("submit", (e) => { e.preventDefault(); const v = $("#q").value; $("#q").value = ""; if (v.startsWith("/")) { openPalette(v.slice(1)); return; } ask(v); });
@@ -658,8 +841,9 @@ const COMMANDS = [
   { name: "Language: English", key: "", run: () => setLang("en-IN") },
   { name: "Language: Hindi", key: "", run: () => setLang("hi-IN") },
   { name: "Language: Odia", key: "", run: () => setLang("or-IN") },
-  { name: "Clear conversation", key: "", run: () => { $("#convo").innerHTML = ""; history = []; store.set("history", []); log("Cleared the conversation", "local"); } },
-  { name: "Lock the brain on this browser", key: "", run: () => { store.set("key", ""); checkBrain(); log("Forgot the passcode", "local"); } },
+  { name: "Clear conversation", key: "", run: () => { $("#convo").innerHTML = ""; history = []; store.set("history", []); if (synced()) api("/api/history", { method: "DELETE" }).catch(() => {}); log("Cleared the conversation", "local"); } },
+  { name: "Log out on this device", key: "", run: () => logout() },
+  { name: "Switch user (Babrit / family)", key: "", run: () => logout(true) },
   { name: "Replay start-up", key: "", run: () => boot(true) },
 ];
 let palSel = 0, palItems = COMMANDS;
@@ -730,13 +914,16 @@ $("#q")?.addEventListener("paste", async (e) => {
 // opened from Android "Share to SAARTHI"
 const sharedId = new URLSearchParams(location.search).get("kavach");
 if (sharedId) { window.history.replaceState(null, "", "/"); setTimeout(() => runKavach({ share_id: sharedId }), 900); }
+if (new URLSearchParams(location.search).has("alerts")) { window.history.replaceState(null, "", "/"); setTimeout(() => $("#panel-family").scrollIntoView({ behavior: "smooth" }), 1500); }
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
 setLang(lang);
 loadServerVoices();
-checkBrain().then((on) => {
+checkBrain().then(async (on) => {
+  if (on) await loadMe();
   const n = new Date(new Date().toLocaleString("en-US", { timeZone: TZ })).getHours();
-  const hello = n < 12 ? "Good morning" : n < 17 ? "Good afternoon" : "Good evening";
-  say("sa", on ? (TOUCH ? `${hello}. SAARTHI online. Tap the mic to talk or type below. Got a suspicious message? Tap <b>Kavach</b> below, or share it to SAARTHI from any app.`
+  const hello = (n < 12 ? "Good morning" : n < 17 ? "Good afternoon" : "Good evening") + (me ? `, ${esc(me.name)}` : "");
+  if (on && !me && brain.locked && !sharedId) { unlockCard(null); }
+  else say("sa", on ? (TOUCH ? `${hello}. SAARTHI online. Tap the mic to talk or type below. Got a suspicious message? Tap <b>Kavach</b> below, or share it to SAARTHI from any app.`
       : `${hello}. SAARTHI online. Tap <b>Space</b> or the mic to talk, type below, or press <b>Ctrl+K</b> for commands.`)
     : `${hello}. My brain is offline, so I'm running local skills only: notes, open and search. Start the server to bring me fully online.`);
 });

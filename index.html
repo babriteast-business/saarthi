@@ -8,7 +8,7 @@
 <link rel="icon" href="assets/mark.svg" type="image/svg+xml">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="assets/saarthi.css?v=033">
+<link rel="stylesheet" href="assets/saarthi.css?v=040">
 <link rel="manifest" href="/manifest.webmanifest">
 <meta name="theme-color" content="#03060C">
 <link rel="apple-touch-icon" href="/assets/icon-192.png">
@@ -24,11 +24,12 @@
 
 <div class="app" id="app">
   <header class="bar">
-    <div class="brand"><svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><use href="#wheel"/></svg><span>SAARTHI</span><small>Personal assistant · v0.3</small></div>
+    <div class="brand"><svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><use href="#wheel"/></svg><span>SAARTHI</span><small>Personal assistant · v0.4</small></div>
     <div class="bar-mid">
       <span class="chip" id="chip-net"><i></i><b>Network</b><em>—</em></span>
       <span class="chip" id="chip-mic"><i></i><b>Mic</b><em>Off</em></span>
       <span class="chip" id="chip-brain"><i class="warn"></i><b>Brain</b><em>Not connected</em></span>
+      <button class="chip chip-btn" id="chip-user" type="button" aria-label="Who is using SAARTHI"><i></i><b>User</b><em>—</em></button>
     </div>
     <div class="bar-right">
       <button class="kbd-btn" id="open-palette" aria-label="Open command palette"><kbd>Ctrl</kbd><kbd>K</kbd><span>Commands</span></button>
@@ -49,7 +50,7 @@
     <section class="panel">
       <h2>Memory <span id="mem-count">0 notes</span></h2>
       <ul class="memory" id="memory"></ul>
-      <p class="hint">Say or type "remember …" to add a note.</p>
+      <p class="hint" id="mem-hint">Say or type "remember …" to add a note.</p>
     </section>
   </aside>
 
@@ -76,6 +77,19 @@
     <section class="panel panel-activity">
       <h2>Activity <span>what SAARTHI did</span></h2>
       <ol class="activity" id="activity"></ol>
+    </section>
+    <section class="panel panel-family" id="panel-family" hidden>
+      <h2>Family &amp; alerts <span id="alert-count">no new alerts</span></h2>
+      <ol class="alerts" id="alerts"></ol>
+      <button class="btn btn-wide" id="push-on" type="button">Get Kavach alerts on this device</button>
+      <h3 class="sub">Family logins</h3>
+      <ul class="memory" id="family"></ul>
+      <form class="fam-add" id="fam-add">
+        <label class="sr" for="fam-name">Name</label><input id="fam-name" placeholder="Name, e.g. Maa" maxlength="40" autocomplete="off" required>
+        <label class="sr" for="fam-pin">PIN</label><input id="fam-pin" placeholder="PIN (4-8 digits)" inputmode="numeric" pattern="\d{4,8}" maxlength="8" autocomplete="off" required>
+        <button class="btn go">Add</button>
+      </form>
+      <p class="hint">They open SAARTHI on their phone and log in as Family with this name and PIN. You get an alert here when Kavach flags a message they check.</p>
     </section>
     <section class="panel panel-quick">
       <h2>Quick commands</h2>
@@ -118,6 +132,6 @@
     <g stroke="currentColor" stroke-width="1.2"><path d="M16 3v26M3 16h26M6.8 6.8l18.4 18.4M25.2 6.8 6.8 25.2"/></g>
   </symbol>
 </defs></svg>
-<script src="assets/saarthi.js?v=033"></script>
+<script src="assets/saarthi.js?v=040"></script>
 </body>
 </html>

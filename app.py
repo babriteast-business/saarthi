@@ -8,9 +8,10 @@ from __future__ import annotations
 
 import base64
 import hmac
-import secrets
 import json
+import logging
 import os
+import secrets
 import time
 from collections import defaultdict
 from pathlib import Path
@@ -19,20 +20,40 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile  # noqa: E402
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile  # noqa: E402
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse  # noqa: E402
 from fastapi.staticfiles import StaticFiles  # noqa: E402
 from pydantic import BaseModel, Field  # noqa: E402
+from starlette.concurrency import run_in_threadpool  # noqa: E402
 
 import brain  # noqa: E402
 import kavach  # noqa: E402
+import push  # noqa: E402
+import store  # noqa: E402
 import voice  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 PASSCODE = os.getenv("SAARTHI_PASSCODE", "")
 DAILY_LIMIT = int(os.getenv("CHAT_LIMIT_PER_DAY", "300"))
+log = logging.getLogger("saarthi")
 
 app = FastAPI(title="SAARTHI", docs_url=None, redoc_url=None)
+DB = {"ok": False, "kind": "postgres" if store.PG else "sqlite", "error": ""}
+
+
+@app.on_event("startup")
+def _startup():
+    try:
+        store.init()
+        DB["ok"] = True
+    except Exception as e:  # SAARTHI still talks without the database; memory just won't sync
+        DB["error"] = f"{type(e).__name__}: {e}"[:200]
+        log.error("database unavailable: %s", DB["error"])
+        return
+    try:
+        push.setup()
+    except Exception as e:
+        log.error("push setup failed: %s", e)
 
 
 @app.middleware("http")
@@ -49,30 +70,67 @@ _usage: dict[str, int] = defaultdict(int)
 _fails: dict[str, list[float]] = defaultdict(list)
 
 
-class Turn(BaseModel):
-    role: str = Field(pattern="^(user|assistant)$")
-    content: str = Field(max_length=6000)
+# ------------------------------------------------------------------ who is asking
 
-
-class ChatIn(BaseModel):
-    messages: list[Turn] = Field(min_length=1, max_length=40)
-    notes: list[str] = Field(default_factory=list, max_length=100)
-    lang: str = "en-IN"
-
-
-def _check_key(request: Request, key: str | None) -> None:
-    """Personal assistant: only someone with the passcode may use the brain (and the API credit)."""
-    if not PASSCODE:
-        return
+def _throttle(request: Request) -> str:
     ip = request.client.host if request.client else "?"
     recent = [t for t in _fails[ip] if time.time() - t < 600]
     _fails[ip] = recent
     if len(recent) >= 8:
-        raise HTTPException(429, "Too many wrong passcodes. Wait 10 minutes.")
-    if not key or not hmac.compare_digest(key.encode(), PASSCODE.encode()):
-        _fails[ip].append(time.time())
-        raise HTTPException(401, "Passcode needed")
+        raise HTTPException(429, "Too many wrong tries. Wait 10 minutes.")
+    return ip
 
+
+def _passcode_ok(key: str | None) -> bool:
+    return bool(PASSCODE) and bool(key) and hmac.compare_digest(key.encode(), PASSCODE.encode())
+
+
+def _owner() -> dict:
+    if DB["ok"]:
+        return {**store.owner(brain.OWNER), "role": "owner"}
+    return {"id": 0, "name": brain.OWNER, "role": "owner"}
+
+
+def current_user(request: Request, x_saarthi_session: str | None = Header(default=None),
+                 x_saarthi_key: str | None = Header(default=None)) -> dict:
+    """A login session (owner or family), or the owner's passcode (older consoles), else 401."""
+    if x_saarthi_session and DB["ok"]:
+        u = store.user_for_token(x_saarthi_session)
+        if u:
+            return u
+    if not PASSCODE:  # local use with no passcode set: you are the owner
+        return _owner()
+    if x_saarthi_key:
+        ip = _throttle(request)
+        if _passcode_ok(x_saarthi_key):
+            return _owner()
+        _fails[ip].append(time.time())
+    raise HTTPException(401, "Please log in")
+
+
+def owner_only(user: dict = Depends(current_user)) -> dict:
+    if user["role"] != "owner":
+        raise HTTPException(403, f"Only {brain.OWNER} can do that")
+    return user
+
+
+def need_db():
+    if not DB["ok"]:
+        raise HTTPException(503, "Memory database is not connected" + (f" ({DB['error']})" if DB["error"] else ""))
+
+
+def _quiet(fn, *a, default=None):
+    """Memory is best-effort during a chat: a database hiccup must not stop SAARTHI answering."""
+    if not DB["ok"]:
+        return default
+    try:
+        return fn(*a)
+    except Exception as e:
+        log.warning("db: %s", e)
+        return default
+
+
+# ------------------------------------------------------------------ pages and status
 
 @app.get("/")
 def index():
@@ -86,29 +144,159 @@ def healthz():
 
 @app.get("/api/status")
 def status():
-    return {"brain": brain.has_brain(), "mock": brain.MOCK,
-            "locked": bool(PASSCODE), "owner": brain.OWNER}
+    return {"brain": brain.has_brain(), "mock": brain.MOCK, "locked": bool(PASSCODE), "owner": brain.OWNER,
+            "memory": DB["kind"] if DB["ok"] else "off"}
 
 
-@app.post("/api/unlock")
-def unlock(request: Request, x_saarthi_key: str | None = Header(default=None)):
-    _check_key(request, x_saarthi_key)
+# ------------------------------------------------------------------ logins
+
+class LoginIn(BaseModel):
+    passcode: str | None = Field(default=None, max_length=200)
+    name: str | None = Field(default=None, max_length=40)
+    pin: str | None = Field(default=None, max_length=12)
+
+
+@app.post("/api/login")
+def login(body: LoginIn, request: Request):
+    need_db()
+    ip = _throttle(request)
+    if body.passcode is not None:
+        if not _passcode_ok(body.passcode) and PASSCODE:
+            _fails[ip].append(time.time())
+            raise HTTPException(401, "Wrong passcode")
+        user = store.owner(brain.OWNER)
+    else:
+        user = store.family_login(body.name or "", body.pin or "")
+        if not user:
+            _fails[ip].append(time.time())
+            raise HTTPException(401, "Name or PIN didn't match")
+    return {"token": store.new_session(user["id"]), "user": {"name": user["name"], "role": user["role"]}}
+
+
+@app.post("/api/unlock")  # older consoles; same check as before
+def unlock(user: dict = Depends(current_user)):
     return {"ok": True}
 
 
+@app.get("/api/me")
+def me(user: dict = Depends(current_user)):
+    return {"name": user["name"], "role": user["role"], "memory": DB["kind"] if DB["ok"] else "off"}
+
+
+@app.post("/api/logout")
+def logout(x_saarthi_session: str | None = Header(default=None)):
+    if x_saarthi_session and DB["ok"]:
+        store.end_session(x_saarthi_session)
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------ family (owner only)
+
+class FamilyIn(BaseModel):
+    name: str = Field(min_length=1, max_length=40)
+    pin: str = Field(pattern=r"^\d{4,8}$")
+
+
+@app.get("/api/family")
+def family_list(user: dict = Depends(owner_only)):
+    need_db()
+    return {"family": store.family()}
+
+
+@app.post("/api/family")
+def family_add(body: FamilyIn, user: dict = Depends(owner_only)):
+    need_db()
+    name = " ".join(body.name.split())
+    if name.lower() == brain.OWNER.lower():
+        raise HTTPException(400, "Pick a different name")
+    try:
+        return store.add_family(name, body.pin)
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+
+
+@app.delete("/api/family/{uid}")
+def family_remove(uid: int, user: dict = Depends(owner_only)):
+    need_db()
+    store.remove_family(uid)
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------ memory: notes and conversation
+
+class NoteIn(BaseModel):
+    text: str = Field(min_length=1, max_length=300)
+
+
+@app.get("/api/notes")
+def notes_list(user: dict = Depends(current_user)):
+    need_db()
+    return {"notes": store.notes(user["id"])}
+
+
+@app.post("/api/notes")
+def notes_add(body: NoteIn, user: dict = Depends(current_user)):
+    need_db()
+    store.add_note(user["id"], body.text.strip())
+    return {"notes": store.notes(user["id"])}
+
+
+@app.delete("/api/notes/{nid}")
+def notes_delete(nid: int, user: dict = Depends(current_user)):
+    need_db()
+    store.delete_note(user["id"], nid)
+    return {"notes": store.notes(user["id"])}
+
+
+@app.get("/api/history")
+def history_get(user: dict = Depends(current_user)):
+    need_db()
+    return {"history": store.history(user["id"], 20)}
+
+
+@app.delete("/api/history")
+def history_clear(user: dict = Depends(current_user)):
+    need_db()
+    store.clear_history(user["id"])
+    return {"ok": True}
+
+
+class Turn(BaseModel):
+    role: str = Field(pattern="^(user|assistant)$")
+    content: str = Field(max_length=6000)
+
+
+class ChatIn(BaseModel):
+    messages: list[Turn] = Field(min_length=1, max_length=40)
+    notes: list[str] = Field(default_factory=list, max_length=100)  # used only when the database is off
+    lang: str = "en-IN"
+
+
 @app.post("/api/chat")
-async def chat(body: ChatIn, request: Request, x_saarthi_key: str | None = Header(default=None)):
-    _check_key(request, x_saarthi_key)
+async def chat(body: ChatIn, user: dict = Depends(current_user)):
     day = time.strftime("%Y-%m-%d")
     if _usage[day] >= DAILY_LIMIT:
         return JSONResponse({"detail": f"Daily limit of {DAILY_LIMIT} replies reached."}, status_code=429)
     _usage[day] += 1
+    uid, family = user["id"], user["role"] == "family"
     history = [t.model_dump() for t in body.messages]
-    notes = [n[:300] for n in body.notes]
+    saved = await run_in_threadpool(_quiet, store.notes, uid, default=None)
+    notes = [n["text"] for n in saved] if saved is not None else [n[:300] for n in body.notes]
+    if history[-1]["role"] == "user":
+        await run_in_threadpool(_quiet, store.add_message, uid, "user", history[-1]["content"])
 
     async def events():
-        async for ev in brain.respond(history, notes, body.lang):
+        reply = []
+        async for ev in brain.respond(history, notes, body.lang, who=user["name"], family=family):
+            if ev["type"] == "delta":
+                reply.append(ev["text"])
+            elif ev["type"] == "action" and ev["name"] == "remember" and saved is not None:
+                await run_in_threadpool(_quiet, store.add_note, uid, ev["arg"][:300])
+                ev = {**ev, "saved": True}
             yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
+        text = "".join(reply).strip()
+        if text:
+            await run_in_threadpool(_quiet, store.add_message, uid, "assistant", text)
 
     return StreamingResponse(events(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
@@ -126,9 +314,18 @@ class KavachIn(BaseModel):
 _shared: dict[str, tuple[float, dict]] = {}  # things shared from other apps, kept 10 minutes
 
 
+def _alert_owner(user: dict, v: dict) -> None:
+    """Family member got a risky message: log it (verdict only, never the message) and ping the owner."""
+    store.log_kavach(user["id"], v["risk"], v.get("scam_type") or "", v.get("headline") or "")
+    if user["role"] == "family" and v["risk"] in ("high", "suspicious"):
+        v["owner_told"] = True
+        label = "HIGH RISK" if v["risk"] == "high" else "Suspicious"
+        push.send_to_owner(f"Kavach: {user['name']} got a {label.lower()} message",
+                           f"{v.get('scam_type') or 'Possible scam'}. {v.get('headline') or ''}"[:180])
+
+
 @app.post("/api/kavach")
-async def kavach_check(body: KavachIn, request: Request, x_saarthi_key: str | None = Header(default=None)):
-    _check_key(request, x_saarthi_key)
+async def kavach_check(body: KavachIn, user: dict = Depends(current_user)):
     text, image = body.text, body.image
     if body.share_id:
         item = _shared.pop(body.share_id, None)
@@ -137,7 +334,9 @@ async def kavach_check(body: KavachIn, request: Request, x_saarthi_key: str | No
         text, image = item[1]["text"], item[1]["image"]
     if image and not image.startswith("data:image/"):
         raise HTTPException(400, "Only images can be checked.")
-    return await kavach.check(text=text, image=image, lang=body.lang)
+    v = await kavach.check(text=text, image=image, lang=body.lang)
+    await run_in_threadpool(_quiet, _alert_owner, user, v)
+    return v
 
 
 @app.post("/share")
@@ -158,6 +357,54 @@ async def share_target(title: str = Form(default=""), text: str = Form(default="
     return RedirectResponse(f"/?kavach={sid}", status_code=303)
 
 
+# ------------------------------------------------------------------ alerts for the owner
+
+@app.get("/api/alerts")
+def alerts(all: bool = False, user: dict = Depends(owner_only)):
+    need_db()
+    return {"alerts": store.family_alerts(unseen_only=not all)}
+
+
+class SeenIn(BaseModel):
+    ids: list[int] = Field(max_length=50)
+
+
+@app.post("/api/alerts/seen")
+def alerts_seen(body: SeenIn, user: dict = Depends(owner_only)):
+    need_db()
+    store.mark_seen(body.ids)
+    return {"ok": True}
+
+
+@app.get("/api/push/key")
+def push_key():
+    return {"key": push.public_key()}
+
+
+class SubIn(BaseModel):
+    subscription: dict
+
+
+@app.post("/api/push/subscribe")
+def push_subscribe(body: SubIn, user: dict = Depends(owner_only)):
+    need_db()
+    sub = body.subscription
+    endpoint = str(sub.get("endpoint", ""))
+    if not endpoint.startswith("https://") or "keys" not in sub:
+        raise HTTPException(400, "That isn't a push subscription")
+    store.save_push(user["id"], endpoint, json.dumps(sub))
+    return {"ok": True}
+
+
+@app.post("/api/push/test")
+def push_test(user: dict = Depends(owner_only)):
+    need_db()
+    n = push.send_to_owner("SAARTHI alerts are on", "Kavach will tell you here when family gets a risky message.")
+    return {"sent": n}
+
+
+# ------------------------------------------------------------------ app install bits
+
 @app.get("/manifest.webmanifest")
 def manifest():
     return JSONResponse({
@@ -172,11 +419,33 @@ def manifest():
     }, media_type="application/manifest+json")
 
 
+SW = """
+self.addEventListener('install', e => self.skipWaiting());
+self.addEventListener('activate', e => e.waitUntil(self.clients.claim()));
+self.addEventListener('fetch', () => {});
+self.addEventListener('push', e => {
+  let d = {};
+  try { d = e.data.json(); } catch (_) { d = { title: 'SAARTHI', body: e.data ? e.data.text() : '' }; }
+  e.waitUntil(self.registration.showNotification(d.title || 'SAARTHI', {
+    body: d.body || '', icon: '/assets/icon-192.png', badge: '/assets/icon-192.png',
+    tag: 'kavach', renotify: true, requireInteraction: true, vibrate: [200, 100, 200], data: { url: d.url || '/' }
+  }));
+});
+self.addEventListener('notificationclick', e => {
+  e.notification.close();
+  const url = (e.notification.data && e.notification.data.url) || '/';
+  e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(list => {
+    for (const c of list) { if ('focus' in c) { c.navigate(url); return c.focus(); } }
+    return self.clients.openWindow(url);
+  }));
+});
+"""
+
+
 @app.get("/sw.js")
 def service_worker():
-    # Minimal worker so Android offers "Install app"; it doesn't cache anything (always fresh).
-    js = "self.addEventListener('install',e=>self.skipWaiting());self.addEventListener('activate',e=>self.clients.claim());self.addEventListener('fetch',()=>{});"
-    return Response(js, media_type="application/javascript", headers={"Cache-Control": "no-cache"})
+    # No caching (always fresh); it only makes the app installable and shows Kavach alerts.
+    return Response(SW, media_type="application/javascript", headers={"Cache-Control": "no-cache"})
 
 
 # ------------------------------------------------------------------ voice
@@ -192,8 +461,7 @@ def voices():
 
 
 @app.post("/api/speak")
-async def speak(body: SpeakIn, request: Request, x_saarthi_key: str | None = Header(default=None)):
-    _check_key(request, x_saarthi_key)
+async def speak(body: SpeakIn, user: dict = Depends(current_user)):
     try:
         audio = await voice.speak(body.text, body.voice)
     except Exception as e:  # the console falls back to the browser's own voice

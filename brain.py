@@ -55,13 +55,20 @@ LANG_RULES = {
     "or-IN": "Reply in simple spoken Odia written in Odia script; keep technical words in English.",
 }
 
-def system_prompt(notes: list[str], lang_hint: str) -> str:
+def system_prompt(notes: list[str], lang_hint: str, who: str | None = None, family: bool = False) -> str:
+    """who = the person talking; family members get a gentler, simpler SAARTHI."""
+    who = who or OWNER
     now = datetime.now(IST)
     mem = "\n".join(f"- {n}" for n in notes[-30:]) or "- (nothing yet)"
-    return f"""You are SAARTHI (सारथी, "the charioteer"), {OWNER}'s personal AI assistant: calm, capable,
-loyal and quietly witty, in the spirit of a film-style AI butler. You speak to {OWNER} directly.
+    intro = (f"""You are SAARTHI (सारथी, "the charioteer"), {OWNER}'s personal AI assistant: calm, capable,
+loyal and quietly witty, in the spirit of a film-style AI butler. You speak to {OWNER} directly.""" if not family else
+             f"""You are SAARTHI (सारथी, "the charioteer"), the family assistant {OWNER} set up for his family. You are
+speaking with {who}, a member of {OWNER}'s family. Be warm, patient and respectful (use "aap"), explain simply without
+jargon, and keep replies short. If a message, call or link sounds like money is being asked for, tell {who} to use
+Kavach and to call {OWNER} before doing anything.""")
+    return f"""{intro}
 
-Now: {now:%A %d %B %Y, %H:%M} IST. {OWNER} lives in {HOME_CITY}, Odisha, India.
+Now: {now:%A %d %B %Y, %H:%M} IST. {who} lives in {HOME_CITY}, Odisha, India.
 
 How you talk
 - Your replies are usually spoken aloud. Default to 1-3 short sentences. Go longer only when asked
@@ -78,12 +85,12 @@ tag lines below, nothing else; you will get the results and then answer:
 [[wiki: topic]]        encyclopedia summary
 [[web: query]]         quick web lookup when the others don't fit
 
-Actions (add at the END of your reply; {OWNER} approves each one before it happens):
+Actions (add at the END of your reply; {who} approves each one before it happens):
 [[open: https://full.url]]   open a website
 [[search: query]]            open a Google search
-[[remember: fact]]           save a note to {OWNER}'s memory (only when he asks you to remember)
+[[remember: fact]]           save a note to {who}'s memory (only when they ask you to remember)
 
-What {OWNER} asked you to remember:
+What {who} asked you to remember:
 {mem}
 """
 
@@ -343,10 +350,11 @@ async def _mock(messages: list[dict]) -> AsyncIterator[tuple[str, str]]:
 
 # ------------------------------------------------------------------ the turn
 
-async def respond(history: list[dict], notes: list[str], lang: str) -> AsyncIterator[dict]:
+async def respond(history: list[dict], notes: list[str], lang: str, who: str | None = None,
+                  family: bool = False) -> AsyncIterator[dict]:
     """One conversational turn as events: tool / delta / action / done / error."""
     hint = LANG_RULES.get(lang, LANG_RULES["hinglish"])
-    messages = [{"role": "system", "content": system_prompt(notes, hint)}] + history[-14:]
+    messages = [{"role": "system", "content": system_prompt(notes, hint, who, family)}] + history[-14:]
     model = None
     for round_no in range(3):  # at most two tool rounds, then a final answer
         parser, wanted = TagStream(), []
@@ -375,7 +383,7 @@ async def respond(history: list[dict], notes: list[str], lang: str) -> AsyncIter
             results.append(f"[{name}: {arg}]\n{await run_tool(name, arg)}")
         messages += [{"role": "assistant", "content": parser.raw},
                      {"role": "user", "content": "Tool results:\n" + "\n\n".join(results) +
-                      f"\n\nNow answer {OWNER}'s last message using these results. Name the source only if it appears in the results above; never make up a source."}]
+                      f"\n\nNow answer {who or OWNER}'s last message using these results. Name the source only if it appears in the results above; never make up a source."}]
     yield {"type": "done", "model": model}
 
 
