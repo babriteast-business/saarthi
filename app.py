@@ -17,6 +17,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from dotenv import load_dotenv
+import httpx
 
 load_dotenv()
 
@@ -33,6 +34,7 @@ import google_link  # noqa: E402
 import life  # noqa: E402
 import kavach  # noqa: E402
 import push  # noqa: E402
+import raasta  # noqa: E402
 import store  # noqa: E402
 import tg  # noqa: E402
 import voice  # noqa: E402
@@ -475,6 +477,10 @@ async def cron(key: str = ""):
     store.set_setting("cron_last", str(int(time.time())))
     out = await run_in_threadpool(care.tick)
     try:
+        out["trips"] = await run_in_threadpool(_trip_watch)
+    except Exception as e:
+        log.warning("trip watch failed: %s", e)
+    try:
         out["brief"] = await _morning_brief()
     except Exception as e:
         log.warning("morning brief failed: %s", e)
@@ -695,6 +701,194 @@ class BriefIn(BaseModel):
 @app.post("/api/brief")
 async def brief(body: BriefIn, user: dict = Depends(current_user)):
     return await life.brief(user, body.lang)
+
+
+# ------------------------------------------------------------------ RAASTA: routes and family trips
+
+class Pt(BaseModel):
+    lat: float = Field(ge=-90, le=90)
+    lng: float = Field(ge=-180, le=180)
+
+
+class SearchIn(BaseModel):
+    q: str = Field(min_length=2, max_length=120)
+    near: Pt | None = None
+
+
+class Dest(Pt):
+    name: str = Field(max_length=120)
+
+
+class RouteIn(BaseModel):
+    frm: Pt = Field(alias="from")
+    to: Dest
+    mode: str = Field(default="drive", pattern="^(drive|bike|walk)$")
+
+
+def _sharing(user: dict) -> bool:
+    return user["role"] == "family" and care.consented(user["id"])
+
+
+def _mins(s: float) -> str:
+    m = max(1, round(s / 60))
+    return f"{m} min" if m < 60 else f"{m // 60} h {m % 60} min"
+
+
+@app.post("/api/raasta/search")
+async def raasta_search(body: SearchIn, user: dict = Depends(current_user)):
+    near = body.near
+    home = await run_in_threadpool(_quiet, store.uget, user["id"], "home")
+    places = []
+    if home and body.q.strip().lower() in ("ghar", "home", "ghara", "ଘର", "घर", "my home"):
+        h = json.loads(home)
+        places.append({"name": "Home", "where": "Saved home", "lat": h["lat"], "lng": h["lng"]})
+    places += await raasta.search(body.q, near.lat if near else None, near.lng if near else None)
+    return {"places": places}
+
+
+@app.post("/api/raasta/route")
+async def raasta_route(body: RouteIn, user: dict = Depends(current_user)):
+    try:
+        r = await raasta.route((body.frm.lat, body.frm.lng), (body.to.lat, body.to.lng), body.mode)
+    except raasta.RaastaError as e:
+        raise HTTPException(404, str(e))
+    except httpx.HTTPError:
+        raise HTTPException(502, "The route service didn't answer. Try again in a moment.")
+    if body.mode in ("drive", "bike"):
+        r["fare"] = await run_in_threadpool(_quiet, raasta.fare, r["distance"] / 1000, default=None)
+    r["google"] = (f"https://www.google.com/maps/dir/?api=1&origin={body.frm.lat},{body.frm.lng}&destination="
+                   f"{body.to.lat},{body.to.lng}&travelmode={'walking' if body.mode == 'walk' else 'two-wheeler' if body.mode == 'bike' else 'driving'}")
+    return r
+
+
+class TripIn(BaseModel):
+    dest: Dest
+    mode: str = Field(default="drive", pattern="^(drive|bike|walk)$")
+    distance: float = Field(ge=0)
+    duration: float = Field(ge=0)
+
+
+@app.post("/api/raasta/trip")
+def raasta_trip(body: TripIn, user: dict = Depends(current_user)):
+    need_db()
+    t = raasta.start_trip(user["id"], body.dest.model_dump(), body.mode, body.distance, body.duration)
+    if _sharing(user):
+        how = {"drive": "by car", "bike": "on two-wheeler", "walk": "on foot"}[body.mode]
+        push.send_to_owner(f"{user['name']} is heading to {body.dest.name}",
+                           f"{how} · {body.distance / 1000:.1f} km · about {_mins(body.duration)}. You'll hear when they reach.",
+                           url=f"/?watch={t['id']}")
+    return {"id": t["id"], "shared": _sharing(user)}
+
+
+class PingIn(Pt):
+    speed: float | None = None
+    remaining: float | None = None
+    eta: float | None = None
+
+
+def _my_trip(tid: str, user: dict) -> dict:
+    t = raasta.trip(tid)
+    if not t or t["user_id"] != user["id"]:
+        raise HTTPException(404, "No such trip")
+    return t
+
+
+@app.post("/api/raasta/trip/{tid}/ping")
+def raasta_ping(tid: str, body: PingIn, user: dict = Depends(current_user)):
+    need_db()
+    _my_trip(tid, user)
+    t = raasta.ping(tid, body.lat, body.lng, body.speed, body.remaining, body.eta)
+    return {"status": t.get("status")}
+
+
+class EndIn(BaseModel):
+    arrived: bool = False
+
+
+@app.post("/api/raasta/trip/{tid}/end")
+def raasta_end(tid: str, body: EndIn, user: dict = Depends(current_user)):
+    need_db()
+    t = _my_trip(tid, user)
+    if t["status"] == "active":
+        raasta.finish(tid, "arrived" if body.arrived else "ended")
+        if _sharing(user) and body.arrived:
+            push.send_to_owner(f"{user['name']} reached {t['dest']} ✓",
+                               f"Arrived safely after {_mins(time.time() - t['started'])}.", url="/?alerts=1")
+    return {"ok": True}
+
+
+@app.post("/api/raasta/lost")
+def raasta_lost(body: Pt, user: dict = Depends(current_user)):
+    """The big 'I'm lost' button: sends the owner a map link to exactly where they are."""
+    need_db()
+    if user["role"] != "family":
+        return {"sent": 0, "link": raasta.maps_link(body.lat, body.lng)}
+    if not care.consented(user["id"]):
+        raise HTTPException(403, "consent")
+    n = push.send_to_owner(f"{user['name']} needs help finding the way",
+                           f"Tap to see where {user['name']} is: {raasta.maps_link(body.lat, body.lng)}",
+                           url=raasta.maps_link(body.lat, body.lng))
+    return {"sent": n}
+
+
+@app.get("/api/raasta/live")
+def raasta_live(user: dict = Depends(owner_only)):
+    need_db()
+    out = []
+    for t in raasta.active("family"):
+        if not care.consented(t["user_id"]):
+            continue
+        out.append({k: t[k] for k in ("id", "name", "dest", "dest_lat", "dest_lng", "mode", "lat", "lng", "speed",
+                                       "remaining", "eta", "started", "updated")})
+    return {"trips": out}
+
+
+def _trip_watch() -> dict:
+    """From the reminder clock: notice a family trip that went silent or stopped moving."""
+    now, out = time.time(), {"silent": 0, "stuck": 0, "closed": 0}
+    for t in raasta.active():
+        if now - t["started"] > 6 * 3600:
+            raasta.finish(t["id"], "ended"); out["closed"] += 1
+            continue
+        if t["role"] != "family" or not care.consented(t["user_id"]):
+            continue
+        last = f" Last seen: {raasta.maps_link(t['lat'], t['lng'])}" if t["lat"] is not None else ""
+        if now - t["updated"] > 30 * 60 and raasta.flag(t["id"], "silent"):
+            push.send_to_owner(f"No signal from {t['name']}'s trip", f"Heading to {t['dest']}; nothing for 30 minutes.{last}")
+            out["silent"] += 1
+        elif now - t["moved_at"] > 25 * 60 and (t["remaining"] or 9999) > 250 and raasta.flag(t["id"], "stuck"):
+            push.send_to_owner(f"{t['name']} hasn't moved for 25 minutes",
+                               f"Still {(t['remaining'] or 0) / 1000:.1f} km from {t['dest']}.{last}")
+            out["stuck"] += 1
+    return out
+
+
+@app.post("/api/raasta/home")
+def raasta_home(body: Pt, user: dict = Depends(current_user)):
+    need_db()
+    store.uset(user["id"], "home", json.dumps({"lat": body.lat, "lng": body.lng}))
+    return {"ok": True}
+
+
+@app.get("/api/raasta/settings")
+def raasta_settings(user: dict = Depends(owner_only)):
+    need_db()
+    return {"ors": bool(raasta.ors_key()), "fare": (store.setting("fare_rates") or "15,22,40")}
+
+
+class RaastaCfgIn(BaseModel):
+    ors_key: str | None = Field(default=None, max_length=300)
+    fare: str | None = Field(default=None, pattern=r"^\d{1,3}(\.\d)?,\d{1,3}(\.\d)?,\d{1,4}$")
+
+
+@app.post("/api/raasta/settings")
+def raasta_set(body: RaastaCfgIn, user: dict = Depends(owner_only)):
+    need_db()
+    if body.ors_key is not None:
+        raasta.save_key(body.ors_key or None)
+    if body.fare:
+        store.set_setting("fare_rates", body.fare)
+    return raasta_settings(user)
 
 
 # ------------------------------------------------------------------ Telegram
@@ -923,7 +1117,15 @@ def manifest():
 SW = """
 self.addEventListener('install', e => self.skipWaiting());
 self.addEventListener('activate', e => e.waitUntil(self.clients.claim()));
-self.addEventListener('fetch', () => {});
+// map tiles, fonts and the map library: cache-first, so a trip prepared online keeps working offline
+self.addEventListener('fetch', e => {
+  const h = new URL(e.request.url).hostname;
+  if (h !== 'tiles.openfreemap.org' && h !== 'unpkg.com') return;
+  e.respondWith(caches.open('raasta-tiles').then(c => c.match(e.request).then(hit => hit || fetch(e.request).then(r => {
+    if (r.ok || r.type === 'opaque') c.put(e.request, r.clone());
+    return r;
+  }))));
+});
 self.addEventListener('push', e => {
   let d = {};
   try { d = e.data.json(); } catch (_) { d = { title: 'SAARTHI', body: e.data ? e.data.text() : '' }; }

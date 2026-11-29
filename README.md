@@ -30,6 +30,20 @@ do now, a one-tap **Call 1930**, a ready-to-paste report for cybercrime.gov.in, 
 - On an Android phone (after deploying to Render): open your SAARTHI address in Chrome, menu > **Install app**.
   Then in WhatsApp/SMS, long-press a message > **Share** > **SAARTHI** and Kavach checks it straight away.
 
+## RAASTA: the way, with the family in the loop (v0.9)
+
+- Say **"Capital Hospital le chalo"**, "take me to AIIMS", "ଘର ଚାଲ", or tap **Raasta** (press R, or the Ghar tile).
+- A neon night map (MapLibre + OpenFreeMap, no key), route line, distance, ETA, live speed, heading-up 3D view.
+- **Voice turn-by-turn** in Odia, Hindi, Hinglish or English. Reroutes if you go off the line. Says when you arrive.
+- **Works with weak or no internet:** on Start, SAARTHI saves the map along the route and every spoken instruction;
+  GPS needs no internet. (Phone browsers don't expose cell-tower IDs, so GPS is used instead.)
+- **Family:** when Maa or Bapa start a trip you get "heading to …", then "reached ✓". Their **I'm lost** button sends
+  you a map link. The reminder clock tells you if a trip goes silent for 30 min or stops moving for 25 min.
+  You can **Watch live** from Family & alerts. Only the latest point of an active trip is kept; it's wiped at the end.
+- **Traffic:** one tap hands the same route to Google Maps (live traffic). **Auto fare guide** from your city's rates.
+- Routes: free OpenStreetMap routers by default; add a free openrouteservice key in Family & alerts → Raasta for
+  better walking and two-wheeler routes. Place search: Photon / Nominatim (OpenStreetMap).
+
 ## Telegram + the 7 AM brief (v0.8)
 
 - **Your private SAARTHI bot.** Create a bot with @BotFather, paste its token in the Telegram panel (on your Render

@@ -344,8 +344,8 @@ function playBlob(blob, gen) {
 function speakPart(text) {
   text = text.replace(/<[^>]+>/g, "").replace(/[*_`#]/g, "").trim();
   if (!text || !voiceOut) return;
-  const gen = speech.gen, sv = serverVoiceFor(text);
-  const audio = sv ? fetch("/api/speak", { method: "POST", headers: { "content-type": "application/json", ...auth() }, body: JSON.stringify({ text, voice: sv }) })
+  const gen = speech.gen, sv = serverVoiceFor(text), hit = sv && voiceCache.get(sv + "|" + text);
+  const audio = hit ? Promise.resolve(hit) : sv ? fetch("/api/speak", { method: "POST", headers: { "content-type": "application/json", ...auth() }, body: JSON.stringify({ text, voice: sv }) })
     .then((r) => (r.ok ? r.blob() : null)).catch(() => null) : Promise.resolve(null);
   speech.queue++;
   setState("speaking");
@@ -358,6 +358,17 @@ function speakPart(text) {
     }
     if (gen === speech.gen) { speech.queue = Math.max(0, speech.queue - 1); if (!speech.queue && !turn) setState("idle"); }
   });
+}
+// voice lines fetched ahead of time (Raasta prepares every turn before you leave, so guidance works offline)
+const voiceCache = new Map();
+async function prefetchVoice(texts) {
+  for (const raw of texts) {
+    const text = raw.replace(/<[^>]+>/g, "").trim(), sv = serverVoiceFor(text);
+    if (!sv || voiceCache.has(sv + "|" + text)) continue;
+    const r = await fetch("/api/speak", { method: "POST", headers: { "content-type": "application/json", ...auth() }, body: JSON.stringify({ text, voice: sv }) }).catch(() => null);
+    if (r?.ok) voiceCache.set(sv + "|" + text, await r.blob());
+    if (voiceCache.size > 400) voiceCache.delete(voiceCache.keys().next().value);
+  }
 }
 function speak(text) { speakPart(text); if (!speech.queue && !turn) setState("idle"); }
 function stopSpeaking() { speech.gen++; speech.queue = 0; speech.chain = Promise.resolve(); speech.audio?.pause(); speech.audio = null; speechSynthesis?.cancel(); }
@@ -428,7 +439,7 @@ async function loadMe(fresh = false) {
         if (fresh || !$("#convo .msg.you")) showPast();
       }
     } catch { /* ignore */ }
-    if (me.role === "owner") { loadFamily(); loadAlerts(); loadLife(); loadTg(); }
+    if (me.role === "owner") { loadFamily(); loadAlerts(); loadLife(); loadTg(); loadLive(); loadRaastaCfg(); }
   } else memory();
   return me;
 }
@@ -525,24 +536,42 @@ $("#fam-add").addEventListener("submit", async (e) => {
   }
 });
 
+// owner: Raasta settings (optional route key, auto fare guide)
+async function loadRaastaCfg() {
+  const r = await api("/api/raasta/settings").catch(() => null);
+  if (!r?.ok) return;
+  const j = await r.json();
+  $("#ors-state").textContent = j.ors ? "openrouteservice key saved ✓" : "Using free OpenStreetMap routes (a free openrouteservice key gives better walking & scooty routes)";
+  const [lo, hi, mn] = j.fare.split(",");
+  $("#fare-lo").value = lo; $("#fare-hi").value = hi; $("#fare-min").value = mn;
+}
+$("#raasta-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const body = { fare: `${+$("#fare-lo").value || 15},${+$("#fare-hi").value || 22},${+$("#fare-min").value || 40}` };
+  if ($("#ors-key").value.trim()) body.ors_key = $("#ors-key").value.trim();
+  const r = await api("/api/raasta/settings", { method: "POST", body: JSON.stringify(body) }).catch(() => null);
+  e.target.querySelector("button").textContent = r?.ok ? "Saved ✓" : "Check the values";
+  $("#ors-key").value = ""; loadRaastaCfg();
+});
+
 // ---------------- SAARTHI Ghar: what Maa and Bapa see ----------------
 const GT = {
-  "or-IN": { ph: "କହନ୍ତୁ କିମ୍ବା ଲେଖନ୍ତୁ…", hello: "ନମସ୍କାର {name}", scam: "ଠକେଇ ଯାଞ୍ଚ", scamS: "ସନ୍ଦେହଜନକ ମେସେଜ୍ ଦେଖାନ୍ତୁ", call: "{owner} କୁ କଲ୍", callS: "ଗୋଟିଏ ଟ୍ୟାପ୍ ରେ", took: "ଔଷଧ ଖାଇଲି", tookS: "ଟ୍ୟାପ୍ କରି ଜଣାନ୍ତୁ", unwell: "ଦେହ ଭଲ ଲାଗୁନି", unwellS: "{owner} ଙ୍କୁ ଜଣାଇବି",
+  "or-IN": { way: "ରାସ୍ତା ଦେଖାଅ", wayS: "କହନ୍ତୁ କୁଆଡେ ଯିବେ", ph: "କହନ୍ତୁ କିମ୍ବା ଲେଖନ୍ତୁ…", hello: "ନମସ୍କାର {name}", scam: "ଠକେଇ ଯାଞ୍ଚ", scamS: "ସନ୍ଦେହଜନକ ମେସେଜ୍ ଦେଖାନ୍ତୁ", call: "{owner} କୁ କଲ୍", callS: "ଗୋଟିଏ ଟ୍ୟାପ୍ ରେ", took: "ଔଷଧ ଖାଇଲି", tookS: "ଟ୍ୟାପ୍ କରି ଜଣାନ୍ତୁ", unwell: "ଦେହ ଭଲ ଲାଗୁନି", unwellS: "{owner} ଙ୍କୁ ଜଣାଇବି",
     meds: "ଆଜିର ଔଷଧ", none: "ଆଜି କୌଣସି ଔଷଧ ସମୟ ନାହିଁ", st: { taken: "✓ ଖାଇଲେ", missed: "✗ ଛାଡ଼ିଗଲା", sent: "ଅପେକ୍ଷା", upcoming: "ବାକି ଅଛି", unknown: "—" },
     push: "ଔଷଧ ମନେ ପକାଇବା ଚାଲୁ କରନ୍ତୁ", pushOn: "✓ ମନେ ପକାଇବା ଚାଲୁ ଅଛି", unwellAsk: "{owner} ଙ୍କୁ ଜଣାଇବି କି?", yesTell: "ହଁ, ଜଣାନ୍ତୁ", no: "ନା",
     unwellSent: "{owner} ଙ୍କୁ ଜଣାଇ ଦେଲି। ସେ ଶୀଘ୍ର କଲ୍ କରିବେ।", tookDone: "ବହୁତ ଭଲ! {label} ଲେଖି ରଖିଲି।", tookNone: "ଏବେ କୌଣସି ଔଷଧ ବାକି ନାହିଁ।", ask: "{label} ଖାଇଲେଣି କି?", yes: "✓ ଖାଇଲି", later: "ପରେ ଖାଇବି",
     cT: "ଆପଣଙ୍କ ଅନୁମତି", cB: "SAARTHI ଆପଣଙ୍କ ଫୋନରୁ {owner} ଙ୍କୁ କେବଳ ଏତିକି ଜଣାଇବ: ଔଷଧ ଖାଇଲେ କି ନାହିଁ, ଠକେଇ ମେସେଜ୍ ଆସିଲେ ସତର୍କ ସୂଚନା, ଆଉ ଦେହ ଭଲ ନଥିଲେ। ଆପଣଙ୍କ ମେସେଜ୍ କିମ୍ବା କଥାବାର୍ତ୍ତା ସେ ଦେଖିପାରିବେ ନାହିଁ। ଯେତେବେଳେ ଚାହିଁବେ ବନ୍ଦ କରିପାରିବେ।", agree: "ହଁ, ଠିକ୍ ଅଛି", noCall: "{owner} ଙ୍କ ନମ୍ବର ଏପର୍ଯ୍ୟନ୍ତ ସେଭ୍ ହୋଇନାହିଁ।" },
-  "hi-IN": { ph: "बोलिए या लिखिए…", hello: "नमस्ते {name}", scam: "धोखा जाँचें", scamS: "शक वाला मैसेज दिखाइए", call: "{owner} को कॉल", callS: "एक टैप में", took: "दवाई ले ली", tookS: "टैप करके बताइए", unwell: "तबीयत ठीक नहीं", unwellS: "{owner} को बताऊँगा",
+  "hi-IN": { way: "रास्ता दिखाओ", wayS: "बताइए कहाँ जाना है", ph: "बोलिए या लिखिए…", hello: "नमस्ते {name}", scam: "धोखा जाँचें", scamS: "शक वाला मैसेज दिखाइए", call: "{owner} को कॉल", callS: "एक टैप में", took: "दवाई ले ली", tookS: "टैप करके बताइए", unwell: "तबीयत ठीक नहीं", unwellS: "{owner} को बताऊँगा",
     meds: "आज की दवाई", none: "आज कोई दवाई का समय नहीं", st: { taken: "✓ ले ली", missed: "✗ छूट गई", sent: "इंतज़ार", upcoming: "बाकी है", unknown: "—" },
     push: "दवाई की याद चालू करें", pushOn: "✓ याद दिलाना चालू है", unwellAsk: "{owner} को बता दूँ?", yesTell: "हाँ, बताइए", no: "नहीं",
     unwellSent: "{owner} को बता दिया। वो जल्दी कॉल करेंगे।", tookDone: "बहुत अच्छा! {label} लिख लिया।", tookNone: "अभी कोई दवाई बाकी नहीं है।", ask: "{label} ले ली क्या?", yes: "✓ ले ली", later: "थोड़ी देर में",
     cT: "आपकी अनुमति", cB: "SAARTHI आपके फ़ोन से {owner} को सिर्फ़ इतना बताएगा: दवाई ली या नहीं, धोखे वाला मैसेज आए तो चेतावनी, और तबीयत ठीक न हो तो। आपके मैसेज या बातचीत वो नहीं देख सकते। जब चाहें बंद कर सकते हैं।", agree: "हाँ, ठीक है", noCall: "{owner} का नंबर अभी सेव नहीं है।" },
-  hinglish: { ph: "Boliye ya likhiye…", hello: "Namaste {name}", scam: "Scam check", scamS: "Shak wala message dikhaiye", call: "{owner} ko call", callS: "Ek tap mein", took: "Dawai le li", tookS: "Tap karke bataiye", unwell: "Tabiyat theek nahi", unwellS: "{owner} ko bataunga",
+  hinglish: { way: "Rasta dikhao", wayS: "Boliye kahan jaana hai", ph: "Boliye ya likhiye…", hello: "Namaste {name}", scam: "Scam check", scamS: "Shak wala message dikhaiye", call: "{owner} ko call", callS: "Ek tap mein", took: "Dawai le li", tookS: "Tap karke bataiye", unwell: "Tabiyat theek nahi", unwellS: "{owner} ko bataunga",
     meds: "Aaj ki dawai", none: "Aaj koi dawai ka time nahi", st: { taken: "✓ Le li", missed: "✗ Chhoot gayi", sent: "Intezaar", upcoming: "Baaki hai", unknown: "—" },
     push: "Dawai ki yaad chaalu karein", pushOn: "✓ Yaad dilana chaalu hai", unwellAsk: "{owner} ko bata doon?", yesTell: "Haan, bataiye", no: "Nahi",
     unwellSent: "{owner} ko bata diya. Woh jaldi call karenge.", tookDone: "Bahut achha! {label} likh liya.", tookNone: "Abhi koi dawai baaki nahi hai.", ask: "{label} le li kya?", yes: "✓ Le li", later: "Thodi der mein",
     cT: "Aapki anumati", cB: "SAARTHI aapke phone se {owner} ko sirf itna batayega: dawai li ya nahi, scam message aaye toh warning, aur tabiyat theek na ho toh. Aapke messages ya baatein woh nahi dekh sakte. Jab chahein band kar sakte hain.", agree: "Haan, theek hai", noCall: "{owner} ka number abhi save nahi hai." },
-  "en-IN": { ph: "Speak or type…", hello: "Hello {name}", scam: "Scam check", scamS: "Show a doubtful message", call: "Call {owner}", callS: "One tap", took: "I took my medicine", tookS: "Tap to tell", unwell: "Not feeling well", unwellS: "I'll tell {owner}",
+  "en-IN": { way: "Show the way", wayS: "Say where you want to go", ph: "Speak or type…", hello: "Hello {name}", scam: "Scam check", scamS: "Show a doubtful message", call: "Call {owner}", callS: "One tap", took: "I took my medicine", tookS: "Tap to tell", unwell: "Not feeling well", unwellS: "I'll tell {owner}",
     meds: "Today's medicines", none: "No medicine times today", st: { taken: "✓ Taken", missed: "✗ Missed", sent: "Waiting", upcoming: "Later", unknown: "—" },
     push: "Turn on medicine reminders", pushOn: "✓ Reminders are on", unwellAsk: "Shall I tell {owner}?", yesTell: "Yes, tell him", no: "No",
     unwellSent: "I've told {owner}. He'll call soon.", tookDone: "Well done! I've noted {label}.", tookNone: "No medicine is pending right now.", ask: "Have you taken your {label}?", yes: "✓ Taken", later: "Later",
@@ -553,7 +582,7 @@ function gharRender() {
   $("#g-hello").innerHTML = gt("hello");
   $$(".ghar-lang [data-gl]").forEach((b) => b.setAttribute("aria-checked", String(b.dataset.gl === me.lang)));
   const tile = (id, k) => { $(`#${id} b`).innerHTML = gt(k); $(`#${id} span`).innerHTML = gt(k + "S"); };
-  tile("g-scam", "scam"); tile("g-call", "call"); tile("g-took", "took"); tile("g-unwell", "unwell");
+  tile("g-scam", "scam"); tile("g-way", "way"); tile("g-call", "call"); tile("g-took", "took"); tile("g-unwell", "unwell");
   $("#g-call").href = me.owner_phone ? `tel:${me.owner_phone}` : "#";
   $("#g-meds-h").innerHTML = gt("meds");
   $("#g-c-title").innerHTML = gt("cT"); $("#g-c-body").innerHTML = gt("cB"); $("#g-agree").innerHTML = gt("agree"); $("#g-decline").innerHTML = gt("no");
@@ -579,6 +608,7 @@ $$(".ghar-lang [data-gl]").forEach((b) => (b.onclick = async () => {
 $("#g-agree").onclick = async () => { await api("/api/care/consent", { method: "POST", body: JSON.stringify({ yes: true }) }).catch(() => null); me.consent = true; gharRender(); log("Family consent given", "local"); };
 $("#g-decline").onclick = async () => { await api("/api/care/consent", { method: "POST", body: JSON.stringify({ yes: false }) }).catch(() => null); $("#g-consent").hidden = true; };
 $("#g-scam").onclick = () => kavachCard();
+$("#g-way").onclick = () => openRaasta();
 $("#g-call").onclick = (e) => { if (!me.owner_phone) { e.preventDefault(); say("sa", gt("noCall")); } };
 $("#g-took").onclick = async () => {
   const r = await api("/api/care/taken", { method: "POST" }).catch(() => null);
@@ -893,6 +923,11 @@ function openSite(name) {
   return SITES[name] || (/^(https?:\/\/)?[\w-]+(\.[\w-]+)+(\/\S*)?$/.test(name) ? (name.startsWith("http") ? name : "https://" + name) : null);
 }
 const COMMAND_SKILLS = [ // exact commands: handled on the device even when the brain is online
+  { re: /^(?:saarthi[,\s]+)?(?:take me to|navigate to|directions? to|route to|show (?:me )?the way to|rasta dikhao|raasta dikhao|ରାସ୍ତା ଦେଖାଅ)\s+(.+?)[.!?।]?$/i, run: (m) => { openRaasta(m[1]); return { silent: true }; } },
+  { re: /^(?:saarthi[,\s]+)?(.+?)\s+(?:le chalo|ले चलो|ka rasta|ka raasta|का रास्ता|kaise jaun|kaise jaaun|कैसे जाऊँ|jaana hai|jana hai|जाना है|କେମିତି ଯିବି|ଯିବି|ନେଇ ଚାଲ|ଚାଲ)[.!?।]?$/i, run: (m) => { openRaasta(m[1]); return { silent: true }; } },
+  { re: /^(?:saarthi[,\s]+)?(?:ghar chalo|ghar le chalo|take me home|घर चलो|ଘର ଚାଲ)[.!?।]?$/i, run: () => { openRaasta("ghar"); return { silent: true }; } },
+  { re: /^(?:raasta|rasta|maps?|navigation|navigate|ରାସ୍ତା|रास्ता)$/i, run: () => { openRaasta(); return { silent: true }; } },
+  { re: /^(?:i'?m lost|i am lost|main (?:kho|bhatak) gaya|main (?:kho|bhatak) gayi|rasta bhool gaya|मैं भटक गया|ମୁଁ ବାଟ ହରାଇଛି)[.!?।]?$/i, run: () => { imLost(); return { silent: true }; } },
   { re: /^(brief me|morning brief|my brief|daily brief|aaj ka brief|good morning saarthi|what'?s (on )?today)[.!?]?$/i, run: () => { runBrief(); return { silent: true }; } },
   { re: /^(kavach|scam check|check (this|a message)|is this (a )?scam\??)[:\s-]*([\s\S]*)$/i, run: (m) => { m[4].trim() ? runKavach({ text: m[4] }) : kavachCard(); return { silent: true }; } },
   { re: /^(remember|note|yaad rakh(o|na)?)\s+(that\s+)?(.+)/i, run: (m) => { saveNote(m[4]); return { text: `Noted. I'll remember that ${esc(m[4])}.`, steps: [synced() ? "Saved to your memory (all your devices)" : "Saved a note in this browser"], kind: "local", what: "Saved a note", detail: m[4] }; } },
@@ -1295,6 +1330,7 @@ const COMMANDS = [
   { name: "Ask: what time is it", key: "T", run: () => ask("What time is it?") },
   { name: "Ask: today's date", key: "D", run: () => ask("What is today's date?") },
   { name: "Morning brief", key: "B", run: () => runBrief() },
+  { name: "Raasta: show me the way", key: "R", run: () => openRaasta() },
   { name: "Connect Google (Gmail + Calendar)", key: "", run: () => openWizard() },
   { name: "Scan Gmail for bills and promises", key: "", run: () => scanLife() },
   { name: "System status", key: "S", run: () => ask("How are your systems? Give me a one-line status.") },
@@ -1335,7 +1371,7 @@ $("#pal-q").addEventListener("keydown", (e) => {
 $("#pal-list").addEventListener("click", (e) => { const li = e.target.closest("[data-i]"); if (li) { const c = palItems[+li.dataset.i]; closePalette(); c.run(); } });
 $("#palette").addEventListener("click", (e) => { if (e.target.id === "palette") closePalette(); });
 $("#open-palette").onclick = () => openPalette();
-const QUICK = ["K", "B", "W", "H", "N", "G"].map((k) => COMMANDS.findIndex((c) => c.key === k)).filter((i) => i >= 0);
+const QUICK = ["K", "R", "B", "W", "H", "N"].map((k) => COMMANDS.findIndex((c) => c.key === k)).filter((i) => i >= 0);
 $("#quick").innerHTML = QUICK.map((i) => `<button data-q="${i}"><b>${esc(COMMANDS[i].key)}</b>${esc(COMMANDS[i].name.replace(/^Ask: /, ""))}</button>`).join("");
 $("#quick").addEventListener("click", (e) => { const b = e.target.closest("[data-q]"); if (b) COMMANDS[+b.dataset.q].run(); });
 
@@ -1386,6 +1422,8 @@ $("#q")?.addEventListener("paste", async (e) => {
 const sharedId = new URLSearchParams(location.search).get("kavach");
 if (sharedId) { window.history.replaceState(null, "", "/"); setTimeout(() => runKavach({ share_id: sharedId }), 900); }
 if (new URLSearchParams(location.search).has("brief")) { window.history.replaceState(null, "", "/"); setTimeout(() => { if (me) runBrief(); }, 2600); }
+const watchId = new URLSearchParams(location.search).get("watch");
+if (watchId) { window.history.replaceState(null, "", "/"); setTimeout(() => { if (me?.role === "owner") openWatch(watchId); }, 2600); }
 const careToken = new URLSearchParams(location.search).get("care");
 if (careToken) { window.history.replaceState(null, "", "/"); setTimeout(() => { if (me?.role === "family") careAsk(careToken); }, 2600); }
 const gParam = new URLSearchParams(location.search).get("google");

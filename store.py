@@ -57,6 +57,11 @@ SCHEMA = [
     """CREATE TABLE IF NOT EXISTS care_log (
         id {pk}, user_id BIGINT NOT NULL, med_id BIGINT NOT NULL, day TEXT NOT NULL, status TEXT NOT NULL,
         token TEXT NOT NULL, sent_at BIGINT NOT NULL, nudged INTEGER NOT NULL DEFAULT 0, answered_at BIGINT)""",
+    # RAASTA: one row per trip; position is only the latest point, wiped when the trip ends
+    """CREATE TABLE IF NOT EXISTS trips (
+        id TEXT PRIMARY KEY, user_id BIGINT NOT NULL, dest TEXT NOT NULL, dest_lat DOUBLE PRECISION, dest_lng DOUBLE PRECISION,
+        mode TEXT, distance BIGINT, eta BIGINT, status TEXT NOT NULL, started BIGINT, updated BIGINT, moved_at BIGINT,
+        lat DOUBLE PRECISION, lng DOUBLE PRECISION, speed DOUBLE PRECISION, remaining BIGINT, flags TEXT)""",
     """CREATE TABLE IF NOT EXISTS life_seen (msg_id TEXT PRIMARY KEY, user_id BIGINT NOT NULL, created BIGINT NOT NULL)""",
 ]
 
