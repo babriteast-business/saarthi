@@ -26,8 +26,14 @@ const STATES = {
   error: { label: "Something went wrong", sub: "" },
 };
 let state = "idle";
+// Conversation mode: after SAARTHI answers a spoken question, the mic opens again by itself (like talking to a person).
+const convo = { on: store.get("convo", false), voice: false, timer: 0 };
 function setState(s, sub) {
+  const prev = state;
   state = s;
+  clearTimeout(convo.timer);
+  if (s === "idle" && convo.on && convo.voice && (prev === "speaking" || prev === "thinking") && !sub)
+    convo.timer = setTimeout(() => { if (state === "idle" && convo.voice) startListening(true); }, 450);
   document.body.dataset.state = s;
   $("#state-label").textContent = STATES[s].label;
   $("#state-sub").textContent = sub ?? STATES[s].sub;
@@ -37,6 +43,18 @@ function setState(s, sub) {
 // 8 thick spokes, 8 thin spokes, beads on the rim, and an outer dial that is a real 24-hour clock.
 const cv = $("#core"), ctx = cv.getContext("2d");
 let W = 0, H = 0, DPR = 1, t0 = performance.now(), level = 0, analyser = null, audioData = null, raf = 0, last = 0;
+let AC = null, outAnalyser = null, outData = null; // one audio engine: mic level in, voice level out
+function audioCtx() {
+  if (!AC) {
+    AC = new (window.AudioContext || window.webkitAudioContext)();
+    outAnalyser = AC.createAnalyser(); outAnalyser.fftSize = 512; outData = new Uint8Array(outAnalyser.fftSize);
+    outAnalyser.connect(AC.destination);
+  }
+  if (AC.state === "suspended") AC.resume().catch(() => {});
+  return AC;
+}
+addEventListener("pointerdown", () => audioCtx(), { once: true });
+addEventListener("keydown", () => audioCtx(), { once: true });
 function size() {
   DPR = Math.min(devicePixelRatio || 1, 2);
   const r = cv.getBoundingClientRect();
@@ -57,6 +75,10 @@ function draw(now, force) {
     analyser.getByteTimeDomainData(audioData);
     let sum = 0; for (let i = 0; i < audioData.length; i++) { const v = (audioData[i] - 128) / 128; sum += v * v; }
     level += (Math.min(1, Math.sqrt(sum / audioData.length) * 4) - level) * 0.3;
+  } else if (state === "speaking" && outAnalyser && speech.audio) { // SAARTHI's own voice drives the wheel
+    outAnalyser.getByteTimeDomainData(outData);
+    let sum = 0; for (let i = 0; i < outData.length; i++) { const v = (outData[i] - 128) / 128; sum += v * v; }
+    level += (Math.min(1, Math.sqrt(sum / outData.length) * 5) - level) * 0.35;
   } else if (state === "speaking") {
     level += ((0.35 + 0.35 * Math.abs(Math.sin(t * 7.3) * Math.sin(t * 2.1))) - level) * 0.25;
   } else level += (0 - level) * 0.08;
@@ -236,6 +258,7 @@ function setLang(l) {
   lang = l; store.set("lang", l);
   $$(".seg [data-lang]").forEach((b) => b.setAttribute("aria-checked", b.dataset.lang === l));
   if (rec) rec.lang = MIC_LANG[l];
+  if (typeof earsLabel === "function" && $("#ears")) try { earsLabel(); } catch { /* before start-up */ }
 }
 $$(".seg [data-lang]").forEach((b) => (b.onclick = () => setLang(b.dataset.lang)));
 
@@ -301,6 +324,7 @@ function playBlob(blob, gen) {
     if (gen !== speech.gen) return done();
     const url = URL.createObjectURL(blob), a = new Audio(url);
     speech.audio = a;
+    if (AC && AC.state === "running") { try { AC.createMediaElementSource(a).connect(outAnalyser); } catch { /* plays normally */ } }
     a.onended = a.onerror = () => { URL.revokeObjectURL(url); speech.audio = null; done(); };
     a.play().catch(() => done());
   });
@@ -349,7 +373,7 @@ async function checkBrain() {
     const r = await fetch("/api/status", { cache: "no-store" });
     if (!r.ok) throw new Error();
     const j = await r.json();
-    brain.online = j.brain; brain.locked = j.locked; brain.checked = true; brain.memory = j.memory; OWNER_NAME = j.owner || OWNER_NAME;
+    brain.online = j.brain; brain.locked = j.locked; brain.checked = true; brain.memory = j.memory; brain.stt = j.stt; brain.tts = j.tts; OWNER_NAME = j.owner || OWNER_NAME;
     if (!j.brain) chip("err", "No API key");
     else if (j.locked && !store.get("key", "") && !store.get("session", "")) chip("warn", "Locked");
     else chip("ok", j.mock ? "Mock mode" : "Online");
@@ -755,7 +779,14 @@ function unlockCard(question, after) {
     if (question) { remember("user", question); setState("thinking"); think(question); }
   };
 }
-$("#ask").addEventListener("submit", (e) => { e.preventDefault(); const v = $("#q").value; $("#q").value = ""; if (v.startsWith("/")) { openPalette(v.slice(1)); return; } ask(v); });
+$("#ask").addEventListener("submit", (e) => { e.preventDefault(); const v = $("#q").value; $("#q").value = ""; if (v.startsWith("/")) { openPalette(v.slice(1)); return; } convo.voice = false; ask(v); });
+$("#convo-mode").checked = convo.on;
+$("#convo-mode").onchange = (e) => { convo.on = e.target.checked; store.set("convo", convo.on); if (!convo.on) convo.voice = false; log(convo.on ? "Conversation mode on" : "Conversation mode off", "local"); };
+function earsLabel() {
+  const ear = whisperOK() ? "Whisper (best for Hinglish)" : lang === "or-IN" ? "browser (Odia)" : "browser";
+  const mouth = brain.tts === "azure" ? "Azure neural (official)" : brain.tts === "edge" ? "neural, unofficial (add Azure key)" : "browser";
+  $("#ears").textContent = `Listening: ${ear} · Voice: ${mouth}`;
+}
 
 // ---------------- voice in: tap the mic (or tap Space) to talk; it stops by itself when you pause ----------------
 // Holding Space still works as push-to-talk. The mic is only ever on while you're talking to SAARTHI.
@@ -770,10 +801,89 @@ const MIC_ERRORS = {
   "language-not-supported": "This browser can't listen in that language. Switching to Hindi.",
 };
 function micChip(live) { $("#chip-mic i").className = live ? "live" : ""; $("#chip-mic em").textContent = live ? "Live" : "Off"; $("#mic").setAttribute("aria-pressed", String(live)); }
-async function startListening() {
-  if (state === "listening") return;
-  if (!SR) { setState("error", "This browser can't transcribe speech. Use Chrome or Edge, or type."); return; }
+// Two engines. Whisper (on the server, via Groq): records a short clip, stops when you pause, and is far better at
+// Hinglish; it also lets the wheel follow your voice on phones. The browser's own listening is the fallback, and is used
+// for Odia (not a Whisper language).
+const ears = { rec: null, stream: null, chunks: [], loop: 0, cancelled: false, spoke: false };
+const whisperOK = () => brain.stt && lang !== "or-IN" && "MediaRecorder" in window && !!navigator.mediaDevices?.getUserMedia;
+const listeningNow = () => !!(rec || ears.rec);
+async function startListening(auto = false) {
+  if (state === "listening" || listeningNow()) return;
+  if (!auto) convo.voice = true;
   stopSpeaking(); if (turn) { turn.abort(); turn = null; }
+  if (whisperOK()) return startWhisper(auto);
+  return startBrowserEars();
+}
+function pickMime() {
+  for (const m of ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg;codecs=opus"]) if (MediaRecorder.isTypeSupported?.(m)) return m;
+  return "";
+}
+async function startWhisper(auto) {
+  let st;
+  try { st = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }); }
+  catch (e) { setState("error", e.name === "NotAllowedError" ? MIC_ERRORS["not-allowed"] : MIC_ERRORS["audio-capture"]); convo.voice = false; return; }
+  const ac = audioCtx();
+  analyser = ac.createAnalyser(); analyser.fftSize = 1024; audioData = new Uint8Array(analyser.fftSize);
+  ac.createMediaStreamSource(st).connect(analyser);
+  const mime = pickMime();
+  const mr = new MediaRecorder(st, mime ? { mimeType: mime } : undefined);
+  Object.assign(ears, { rec: mr, stream: st, chunks: [], cancelled: false, spoke: false });
+  mr.ondataavailable = (e) => e.data.size && ears.chunks.push(e.data);
+  mr.onstop = () => finishWhisper(mr.mimeType || mime || "audio/webm");
+  mr.start(250);
+  setState("listening", auto ? "Your turn · I'm listening" : "Listening… speak now");
+  micChip(true);
+  // voice activity: learn the room's noise for a moment, then stop ~1.1 s after you stop talking
+  const t0 = performance.now(); let floor = 0.01, n = 0, quietAt = 0;
+  clearInterval(ears.loop);
+  ears.loop = setInterval(() => {
+    if (!analyser) return;
+    analyser.getByteTimeDomainData(audioData);
+    let sum = 0; for (let i = 0; i < audioData.length; i++) { const v = (audioData[i] - 128) / 128; sum += v * v; }
+    const rms = Math.sqrt(sum / audioData.length), el = performance.now() - t0;
+    if (el < 350) { floor = (floor * n + rms) / ++n; return; }
+    const loud = rms > Math.max(0.018, floor * 2.6);
+    if (loud) { ears.spoke = true; quietAt = 0; $("#state-sub").textContent = "Hearing you…"; }
+    else if (ears.spoke) { quietAt ||= performance.now(); if (performance.now() - quietAt > 1100) stopListening(); }
+    if (!ears.spoke && el > (auto ? 6000 : 8000)) { ears.cancelled = true; stopListening(); }
+    if (el > 30000) stopListening();
+  }, 50);
+}
+async function finishWhisper(type) {
+  clearInterval(ears.loop);
+  ears.stream?.getTracks().forEach((t) => t.stop());
+  const blob = new Blob(ears.chunks, { type }), spoke = ears.spoke, cancelled = ears.cancelled;
+  Object.assign(ears, { rec: null, stream: null, chunks: [] });
+  analyser = null; micChip(false);
+  if (cancelled || !spoke) {
+    if (convo.voice && convo.on) { convo.voice = false; setState("idle", "Conversation paused · tap the mic to talk again"); }
+    else setState("idle", cancelled && !spoke ? "I didn't hear anything. Tap the mic and speak." : "Stopped");
+    return;
+  }
+  setState("thinking", "Transcribing…");
+  const fd = new FormData();
+  fd.append("audio", blob, "clip." + (type.includes("mp4") ? "mp4" : type.includes("ogg") ? "ogg" : "webm"));
+  fd.append("lang", lang);
+  try {
+    const r = await fetch("/api/listen", { method: "POST", headers: auth(), body: fd });
+    if (r.status === 401) { setState("idle"); unlockCard(null); return; }
+    if (r.status === 503) { brain.stt = false; setState("idle", "Switched to the browser's listening. Tap the mic again."); return; }
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || `HTTP ${r.status}`);
+    const text = ((await r.json()).text || "").trim();
+    if (!text) { setState("idle", "I didn't catch that. Tap the mic and speak."); return; }
+    if (/^(bas|stop|ruko|ruk ja|that'?s all|thank you saarthi|thanks saarthi|bye saarthi)[.!]?$/i.test(text)) {
+      convo.voice = false; say("you", esc(text)); setState("idle", "Conversation ended"); return;
+    }
+    log("Heard you (Whisper)", "read", text.slice(0, 60));
+    ask(text);
+  } catch (e) {
+    log("Whisper failed, using browser listening next time", "local", e.message);
+    brain.stt = false;
+    setState("error", "Couldn't transcribe that. Tap the mic and try once more.");
+  }
+}
+async function startBrowserEars() {
+  if (!SR) { setState("error", "This browser can't transcribe speech. Use Chrome or Edge, or type."); return; }
   heard = ""; manualStop = false;
   rec = new SR(); rec.lang = MIC_LANG[lang]; rec.interimResults = true; rec.continuous = false; rec.maxAlternatives = 1;
   rec.onstart = () => { setState("listening", "Listening… speak now"); micChip(true); };
@@ -786,6 +896,7 @@ async function startListening() {
   rec.onend = () => {
     const h = heard.trim(), err = rec?.failed; rec = null; micChip(false); stopVisualiser();
     if (h) { ask(h); return; }
+    convo.voice = false;
     if (err && err !== "aborted") setState(err === "no-speech" ? "idle" : "error", MIC_ERRORS[err] || `Mic problem: ${err}`);
     else setState("idle", manualStop ? "Stopped" : "I didn't catch that. Tap the mic and speak.");
   };
@@ -798,28 +909,32 @@ async function startVisualiser() { // the wheel reacts to your voice; failure he
   if (TOUCH) return; // phones can't share the mic between speech recognition and the visualiser
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    const ac = new (window.AudioContext || window.webkitAudioContext)();
+    const ac = audioCtx();
     analyser = ac.createAnalyser(); analyser.fftSize = 512; audioData = new Uint8Array(analyser.fftSize);
     ac.createMediaStreamSource(stream).connect(analyser);
   } catch { /* recognition shows its own error */ }
 }
 function stopVisualiser() { stream?.getTracks().forEach((t) => t.stop()); stream = null; analyser = null; }
 function stopMic() { micChip(false); stopVisualiser(); }
-function stopListening() { if (rec) { manualStop = true; try { rec.stop(); } catch { /* ended */ } } }
-function toggleListening() { rec || state === "listening" ? stopListening() : startListening(); }
+function stopListening() {
+  if (ears.rec && ears.rec.state !== "inactive") { try { ears.rec.stop(); } catch { /* ended */ } }
+  if (rec) { manualStop = true; try { rec.stop(); } catch { /* ended */ } }
+}
+function cancelListening() { convo.voice = false; if (ears.rec) { ears.cancelled = true; ears.spoke = false; stopListening(); } if (rec) rec.abort(); stopMic(); }
+function toggleListening() { listeningNow() || state === "listening" ? (convo.voice = false, stopListening()) : startListening(); }
 $("#mic").addEventListener("click", (e) => { e.preventDefault(); toggleListening(); });
 addEventListener("keydown", (e) => {
   const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName);
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); openPalette(); return; }
-  if (e.key === "Escape") { if (!$("#palette").hidden) closePalette(); else { stopSpeaking(); if (turn) { turn.abort(); turn = null; } if (rec) { rec.abort(); } stopMic(); setState("idle"); } return; }
+  if (e.key === "Escape") { if (!$("#palette").hidden) closePalette(); else { stopSpeaking(); if (turn) { turn.abort(); turn = null; } cancelListening(); setState("idle"); } return; }
   if (e.code === "Space" && !typing && !e.repeat) {
     e.preventDefault(); pressedAt = Date.now();
-    if (rec) { stopListening(); pressedAt = 0; } else startListening();
+    if (listeningNow()) { convo.voice = false; stopListening(); pressedAt = 0; } else startListening();
   }
   if (e.key === "/" && !typing) { e.preventDefault(); $("#q").focus(); }
 });
 // Space: a quick tap = talk until you pause; holding it = push-to-talk, release to send.
-addEventListener("keyup", (e) => { if (e.code === "Space" && pressedAt && Date.now() - pressedAt > 600 && rec) stopListening(); pressedAt = 0; });
+addEventListener("keyup", (e) => { if (e.code === "Space" && pressedAt && Date.now() - pressedAt > 600 && listeningNow()) stopListening(); pressedAt = 0; });
 
 // ---------------- command palette ----------------
 const COMMANDS = [
@@ -919,6 +1034,7 @@ if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").cat
 setLang(lang);
 loadServerVoices();
 checkBrain().then(async (on) => {
+  earsLabel();
   if (on) await loadMe();
   const n = new Date(new Date().toLocaleString("en-US", { timeZone: TZ })).getHours();
   const hello = (n < 12 ? "Good morning" : n < 17 ? "Good afternoon" : "Good evening") + (me ? `, ${esc(me.name)}` : "");

@@ -27,6 +27,7 @@ from pydantic import BaseModel, Field  # noqa: E402
 from starlette.concurrency import run_in_threadpool  # noqa: E402
 
 import brain  # noqa: E402
+import ears  # noqa: E402
 import kavach  # noqa: E402
 import push  # noqa: E402
 import store  # noqa: E402
@@ -145,7 +146,7 @@ def healthz():
 @app.get("/api/status")
 def status():
     return {"brain": brain.has_brain(), "mock": brain.MOCK, "locked": bool(PASSCODE), "owner": brain.OWNER,
-            "memory": DB["kind"] if DB["ok"] else "off"}
+            "memory": DB["kind"] if DB["ok"] else "off", "stt": ears.available(), "tts": voice.PROVIDER}
 
 
 # ------------------------------------------------------------------ logins
@@ -449,6 +450,24 @@ def service_worker():
 
 
 # ------------------------------------------------------------------ voice
+
+@app.post("/api/listen")
+async def listen(audio: UploadFile = File(...), lang: str = Form(default="hinglish"), user: dict = Depends(current_user)):
+    """A voice clip from the console's mic -> text, via Whisper on Groq."""
+    if not ears.available():
+        raise HTTPException(503, "Whisper listening isn't set up (needs GROQ_API_KEY)")
+    raw = await audio.read(10_000_000)
+    if len(raw) < 800:
+        return {"text": ""}
+    ctype = (audio.content_type or "audio/webm").split(";")[0]
+    ext = {"audio/webm": "webm", "audio/ogg": "ogg", "audio/mp4": "mp4", "audio/mpeg": "mp3", "audio/wav": "wav",
+           "audio/x-m4a": "m4a", "audio/aac": "m4a"}.get(ctype, "webm")
+    try:
+        text = await ears.transcribe(raw, f"clip.{ext}", ctype, lang)
+    except Exception as e:  # the console falls back to the browser's own listening
+        raise HTTPException(502, f"Listening failed: {e}")
+    return {"text": text}
+
 
 class SpeakIn(BaseModel):
     text: str = Field(max_length=800)

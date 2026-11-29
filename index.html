@@ -8,7 +8,7 @@
 <link rel="icon" href="assets/mark.svg" type="image/svg+xml">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="assets/saarthi.css?v=040">
+<link rel="stylesheet" href="assets/saarthi.css?v=050">
 <link rel="manifest" href="/manifest.webmanifest">
 <meta name="theme-color" content="#03060C">
 <link rel="apple-touch-icon" href="/assets/icon-192.png">
@@ -24,7 +24,7 @@
 
 <div class="app" id="app">
   <header class="bar">
-    <div class="brand"><svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><use href="#wheel"/></svg><span>SAARTHI</span><small>Personal assistant · v0.4</small></div>
+    <div class="brand"><svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><use href="#wheel"/></svg><span>SAARTHI</span><small>Personal assistant · v0.5</small></div>
     <div class="bar-mid">
       <span class="chip" id="chip-net"><i></i><b>Network</b><em>—</em></span>
       <span class="chip" id="chip-mic"><i></i><b>Mic</b><em>Off</em></span>
@@ -113,6 +113,8 @@
       </label>
       <button class="btn btn-test" id="voice-test" type="button">Test voice</button>
       <label class="toggle"><input type="checkbox" id="voice-out" checked><span>Speak replies aloud</span></label>
+      <label class="toggle"><input type="checkbox" id="convo-mode"><span>Conversation mode: keep listening after each reply</span></label>
+      <p class="hint" id="ears">Listening: browser</p>
     </section>
   </aside>
 </div>
@@ -132,6 +134,6 @@
     <g stroke="currentColor" stroke-width="1.2"><path d="M16 3v26M3 16h26M6.8 6.8l18.4 18.4M25.2 6.8 6.8 25.2"/></g>
   </symbol>
 </defs></svg>
-<script src="assets/saarthi.js?v=040"></script>
+<script src="assets/saarthi.js?v=050"></script>
 </body>
 </html>

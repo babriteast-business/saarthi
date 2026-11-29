@@ -30,6 +30,17 @@ do now, a one-tap **Call 1930**, a ready-to-paste report for cybercrime.gov.in, 
 - On an Android phone (after deploying to Render): open your SAARTHI address in Chrome, menu > **Install app**.
   Then in WhatsApp/SMS, long-press a message > **Share** > **SAARTHI** and Kavach checks it straight away.
 
+## Voice (v0.5)
+
+- **Whisper listening.** Tap the mic and talk; SAARTHI records a short clip, stops by itself about a second after you
+  pause, and Whisper on Groq writes it down (much better at Hinglish than the browser). Uses the same `GROQ_API_KEY`,
+  free for about 2,000 clips a day. Odia uses the browser's listening, because Whisper doesn't cover Odia.
+- **Conversation mode** (Display & voice): after each spoken reply the mic opens again, so you can talk back and forth
+  without touching anything. Say "bas" or "stop", or stay quiet for a few seconds, to end it.
+- **The wheel follows the voice**, yours while you talk (now on phones too) and SAARTHI's while it speaks.
+- **Official voice:** set `AZURE_SPEECH_KEY` (Azure Speech, free F0 tier, region Central India) to switch from the
+  unofficial Edge voice to Azure's own service. Same voices, including Odia (Sukant, Subhasini).
+
 ## Family and alerts (v0.4)
 
 1. Log in as yourself. In **Family & alerts**, add each family member with a name and a 4-8 digit PIN.
