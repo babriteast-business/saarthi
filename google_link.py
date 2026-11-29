@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import hashlib
 import html
 import json
 import os
@@ -23,9 +22,9 @@ import time
 from urllib.parse import urlencode
 
 import httpx
-from cryptography.fernet import Fernet, InvalidToken
 
 import store
+import vault
 
 SCOPES = ["openid", "email", "https://www.googleapis.com/auth/gmail.readonly",
           "https://www.googleapis.com/auth/calendar.events"]
@@ -45,26 +44,7 @@ class GoogleError(Exception):
 
 # ------------------------------------------------------------------ encrypted settings
 
-def _fernet() -> Fernet:
-    seed = f"saarthi|{os.getenv('SAARTHI_PASSCODE', '')}|{os.getenv('TOKEN_SECRET', '')}".encode()
-    return Fernet(base64.urlsafe_b64encode(hashlib.sha256(seed).digest()))
-
-
-def _put(key: str, value: dict | None) -> None:
-    if value is None:
-        store.q("DELETE FROM settings WHERE k = ?", (key,), fetch=False)
-        return
-    store.set_setting(key, _fernet().encrypt(json.dumps(value).encode()).decode())
-
-
-def _get(key: str) -> dict | None:
-    raw = store.setting(key)
-    if not raw:
-        return None
-    try:
-        return json.loads(_fernet().decrypt(raw.encode()))
-    except InvalidToken:  # passcode changed since it was saved: set up again
-        return None
+_put, _get = vault.put, vault.get
 
 
 def save_config(client_id: str, client_secret: str) -> None:

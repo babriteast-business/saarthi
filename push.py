@@ -69,7 +69,13 @@ def _send(targets: list[dict], payload: dict) -> int:
 
 def send_to_owner(title: str, body: str, url: str = "/?alerts=1") -> int:
     """Notify every phone/browser the owner turned alerts on for. Returns how many got it."""
-    return _send(store.push_targets("owner"), {"title": title, "body": body, "url": url})
+    n = _send(store.push_targets("owner"), {"title": title, "body": body, "url": url})
+    try:  # the same alert on Telegram, if linked
+        import tg
+        n += tg.to_owner(f"<b>{tg.esc(title)}</b>\n{tg.esc(body)}")
+    except Exception as e:
+        log.warning("telegram alert failed: %s", e)
+    return n
 
 
 def send_to_user(uid: int, title: str, body: str, url: str = "/", actions: list[dict] | None = None,
@@ -80,4 +86,13 @@ def send_to_user(uid: int, title: str, body: str, url: str = "/", actions: list[
         payload["actions"] = actions
     if data:
         payload["data"] = data
-    return _send(store.push_for_user(uid), payload)
+    n = _send(store.push_for_user(uid), payload)
+    try:  # Telegram too; medicine questions get tap-to-answer buttons
+        import tg
+        buttons = None
+        if data and data.get("care") and actions:
+            buttons = [[{"text": a["title"], "callback_data": f"care:{a['action']}:{data['care']}"} for a in actions]]
+        n += tg.to_user(uid, f"<b>{tg.esc(title)}</b>\n{tg.esc(body)}", buttons)
+    except Exception as e:
+        log.warning("telegram message failed: %s", e)
+    return n

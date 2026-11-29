@@ -428,7 +428,7 @@ async function loadMe(fresh = false) {
         if (fresh || !$("#convo .msg.you")) showPast();
       }
     } catch { /* ignore */ }
-    if (me.role === "owner") { loadFamily(); loadAlerts(); loadLife(); }
+    if (me.role === "owner") { loadFamily(); loadAlerts(); loadLife(); loadTg(); }
   } else memory();
   return me;
 }
@@ -450,7 +450,7 @@ async function logout(switchUser = false) {
   ["session", "key"].forEach((k) => store.set(k, ""));
   store.set("notes", []); store.set("history", []); history = [];
   me = null; userChip(); memory();
-  leaveGhar(); $("#panel-family").hidden = true; $("#panel-life").hidden = true; realAgenda = null; agenda(); $("#convo").innerHTML = "";
+  leaveGhar(); $("#panel-tg").hidden = true; $("#panel-family").hidden = true; $("#panel-life").hidden = true; realAgenda = null; agenda(); $("#convo").innerHTML = "";
   log("Logged out on this device", "local");
   await checkBrain();
   if (brain.locked || switchUser) unlockCard(null);
@@ -768,6 +768,47 @@ async function runBrief() {
     box.insertAdjacentHTML("beforeend", `<p class="err">${esc(e.message)}</p>`); setState("idle");
   }
 }
+
+// ---------------- Telegram: your private SAARTHI bot ----------------
+async function loadTg() {
+  const panel = $("#panel-tg");
+  if (me?.role !== "owner" || !synced()) { panel.hidden = true; return; }
+  panel.hidden = false;
+  const r = await api("/api/telegram").catch(() => null);
+  if (!r?.ok) return;
+  const j = await r.json();
+  $("#tg-off").hidden = j.connected; $("#tg-on").hidden = !j.connected;
+  $("#tg-state").textContent = j.connected ? `@${j.bot}` : "not connected";
+  if (!j.connected) return;
+  $("#tg-people").innerHTML = j.people.map((p) => `<li data-uid="${p.id}"><span>${esc(p.name)}${p.role === "owner" ? " (you)" : ""}</span>${p.linked
+    ? `<span><span class="ok">linked ✓</span> <button class="x" data-tgunlink="${p.id}">Unlink</button></span>` : `<button data-tglink="${p.id}">Get link</button>`}</li>`).join("");
+}
+$("#tg-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const b = e.target.querySelector("button"); b.disabled = true; b.textContent = "Connecting…";
+  const r = await api("/api/telegram/setup", { method: "POST", body: JSON.stringify({ token: $("#tg-token").value.trim(), origin: location.origin }) }).catch(() => null);
+  const j = r ? await r.json().catch(() => ({})) : {};
+  b.disabled = false; b.textContent = "Connect";
+  if (r?.ok) { $("#tg-token").value = ""; log(`Telegram bot @${j.bot} connected`, "local"); say("sa", `Telegram connected: <b>@${esc(j.bot)}</b>. Now tap <b>Get link</b> next to your name to link your own Telegram.`); loadTg(); }
+  else $("#tg-msg").innerHTML = `<span class="err">${esc(typeof j.detail === "string" ? j.detail : "That doesn't look like a bot token (numbers:letters).")}</span>`;
+});
+$("#tg-people").addEventListener("click", async (e) => {
+  const l = e.target.closest("[data-tglink]"), u = e.target.closest("[data-tgunlink]"), c = e.target.closest("[data-copy]");
+  if (c) { navigator.clipboard?.writeText(c.dataset.copy); c.textContent = "Copied ✓"; return; }
+  if (u) { await api("/api/telegram/unlink", { method: "POST", body: JSON.stringify({ user_id: +u.dataset.tgunlink }) }).catch(() => null); loadTg(); return; }
+  if (!l) return;
+  const r = await api("/api/telegram/link", { method: "POST", body: JSON.stringify({ user_id: +l.dataset.tglink }) }).catch(() => null);
+  if (!r?.ok) return;
+  const { url } = await r.json(), li = l.closest("li");
+  l.remove();
+  li.insertAdjacentHTML("beforeend", `<div class="wz-copy"><code>${esc(url)}</code><button class="btn" type="button" data-copy="${esc(url)}">Copy</button><a class="btn" href="${esc(url)}" target="_blank" rel="noopener" style="line-height:34px;text-decoration:none">Open</a></div>`);
+  li.style.flexWrap = "wrap";
+});
+$("#tg-off-btn").onclick = async (e) => {
+  const b = e.target;
+  if (b.dataset.confirm !== "1") { b.dataset.confirm = "1"; b.textContent = "Tap again to disconnect"; return; }
+  await api("/api/telegram/disconnect", { method: "POST" }).catch(() => null); loadTg();
+};
 
 // ---------------- the Connect Google wizard: 5 guided steps, done once ----------------
 const WZ = { step: 0 };
@@ -1344,6 +1385,7 @@ $("#q")?.addEventListener("paste", async (e) => {
 // opened from Android "Share to SAARTHI"
 const sharedId = new URLSearchParams(location.search).get("kavach");
 if (sharedId) { window.history.replaceState(null, "", "/"); setTimeout(() => runKavach({ share_id: sharedId }), 900); }
+if (new URLSearchParams(location.search).has("brief")) { window.history.replaceState(null, "", "/"); setTimeout(() => { if (me) runBrief(); }, 2600); }
 const careToken = new URLSearchParams(location.search).get("care");
 if (careToken) { window.history.replaceState(null, "", "/"); setTimeout(() => { if (me?.role === "family") careAsk(careToken); }, 2600); }
 const gParam = new URLSearchParams(location.search).get("google");

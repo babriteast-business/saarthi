@@ -20,7 +20,7 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile  # noqa: E402
+from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile  # noqa: E402
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse  # noqa: E402
 from fastapi.staticfiles import StaticFiles  # noqa: E402
 from pydantic import BaseModel, Field  # noqa: E402
@@ -34,6 +34,7 @@ import life  # noqa: E402
 import kavach  # noqa: E402
 import push  # noqa: E402
 import store  # noqa: E402
+import tg  # noqa: E402
 import voice  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
@@ -334,6 +335,8 @@ _shared: dict[str, tuple[float, dict]] = {}  # things shared from other apps, ke
 
 def _alert_owner(user: dict, v: dict) -> None:
     """Family member got a risky message: log it (verdict only, never the message) and ping the owner."""
+    if "risk" not in v or (user["role"] == "family" and not care.consented(user["id"])):
+        return  # nothing is shared from a family member's phone until they agree
     store.log_kavach(user["id"], v["risk"], v.get("scam_type") or "", v.get("headline") or "")
     if user["role"] == "family" and v["risk"] in ("high", "suspicious") and care.consented(user["id"]):
         v["owner_told"] = True
@@ -441,14 +444,41 @@ def _clock_status() -> dict:
     return {"key": _cron_key(), "last": last, "ok": time.time() - last < 15 * 60}
 
 
+BRIEF_AT = os.getenv("BRIEF_AT", "07:00")
+
+
+async def _morning_brief() -> bool:
+    """Once a day at BRIEF_AT (IST): the brief goes to your phone (notification) and Telegram (full text)."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    now = datetime.now(ZoneInfo("Asia/Kolkata"))
+    h, m = map(int, BRIEF_AT.split(":"))
+    due = now.replace(hour=h, minute=m, second=0, microsecond=0)
+    day = now.date().isoformat()
+    if now < due or (now - due).total_seconds() > 3 * 3600 or store.setting("brief_sent") == day:
+        return False
+    store.set_setting("brief_sent", day)
+    owner = {**store.owner(brain.OWNER), "role": "owner"}
+    b = await life.brief(owner, store.uget(owner["id"], "lang") or "hinglish")
+    push._send(store.push_targets("owner"), {"title": "Good morning · your SAARTHI brief", "body": b["text"][:220],
+                                             "url": "/?brief=1", "tag": "brief"})
+    tg.to_owner(f"☀️ <b>Morning brief</b>\n{tg.esc(b['text'])}")
+    return True
+
+
 @app.api_route("/api/cron", methods=["GET", "POST"])
-def cron(key: str = ""):
+async def cron(key: str = ""):
     """Called every 5 minutes by a free scheduler (cron-job.org). Also keeps the free Render service awake."""
     need_db()
     if not hmac.compare_digest(key.encode(), _cron_key().encode()):
         raise HTTPException(403, "Wrong key")
     store.set_setting("cron_last", str(int(time.time())))
-    return care.tick()
+    out = await run_in_threadpool(care.tick)
+    try:
+        out["brief"] = await _morning_brief()
+    except Exception as e:
+        log.warning("morning brief failed: %s", e)
+    return out
 
 
 class MedIn(BaseModel):
@@ -665,6 +695,213 @@ class BriefIn(BaseModel):
 @app.post("/api/brief")
 async def brief(body: BriefIn, user: dict = Depends(current_user)):
     return await life.brief(user, body.lang)
+
+
+# ------------------------------------------------------------------ Telegram
+
+class TgSetupIn(BaseModel):
+    token: str = Field(pattern=r"^\d{5,15}:[\w-]{30,60}$")
+    origin: str = Field(max_length=200)
+
+
+@app.get("/api/telegram")
+def tg_status(user: dict = Depends(owner_only)):
+    need_db()
+    people = [{"id": u["id"], "name": u["name"], "role": u["role"], "linked": bool(tg.chat_of(u["id"]))}
+              for u in [{**store.owner(brain.OWNER), "role": "owner"}] + [{**f, "role": "family"} for f in store.family()]]
+    return {**tg.status(), "people": people}
+
+
+@app.post("/api/telegram/setup")
+def tg_setup(body: TgSetupIn, user: dict = Depends(owner_only)):
+    need_db()
+    if not body.origin.startswith("https://"):
+        raise HTTPException(400, "Telegram needs SAARTHI's https address (your Render link), not localhost")
+    try:
+        return tg.setup(body.token, body.origin)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+class TgLinkIn(BaseModel):
+    user_id: int
+
+
+@app.post("/api/telegram/link")
+def tg_link(body: TgLinkIn, user: dict = Depends(owner_only)):
+    need_db()
+    if not tg.conf():
+        raise HTTPException(400, "Connect the bot first")
+    return {"url": tg.link_url(body.user_id)}
+
+
+@app.post("/api/telegram/unlink")
+def tg_unlink(body: TgLinkIn, user: dict = Depends(owner_only)):
+    need_db()
+    tg.unlink(body.user_id)
+    return {"ok": True}
+
+
+@app.post("/api/telegram/disconnect")
+def tg_disconnect(user: dict = Depends(owner_only)):
+    need_db()
+    tg.disconnect()
+    return tg.status()
+
+
+@app.post("/tg/{path}")
+async def tg_webhook(path: str, request: Request, background: BackgroundTasks,
+                     x_telegram_bot_api_secret_token: str | None = Header(default=None)):
+    """Telegram delivers messages here. Both the secret path and Telegram's secret header must match."""
+    c = tg.conf() if DB["ok"] else None
+    if not c or not hmac.compare_digest(path, c["path"]) or not hmac.compare_digest(x_telegram_bot_api_secret_token or "", c["header"]):
+        raise HTTPException(404)
+    background.add_task(tg_handle, await request.json())
+    return {"ok": True}
+
+
+TG_HELP = ("I'm SAARTHI. Here's what I can do on Telegram:\n"
+           "• Talk to me, or send a <b>voice note</b> (Hinglish, Hindi, English)\n"
+           "• <b>Forward</b> any doubtful message, or send a <b>screenshot</b>: Kavach checks it for scams\n"
+           "• /brief: your brief  • /bills: bills, renewals, promises")
+
+
+def _tg_lang(user: dict) -> str:
+    return care.lang_of(user["id"]) if user["role"] == "family" else (store.uget(user["id"], "lang") or "hinglish")
+
+
+async def tg_handle(update: dict) -> None:
+    try:
+        await _tg_handle(update)
+    except Exception as e:
+        log.exception("telegram update failed: %s", e)
+
+
+async def _tg_handle(update: dict) -> None:
+    cq = update.get("callback_query")
+    if cq:
+        kind, _, rest = (cq.get("data") or "").partition(":")
+        if kind == "care":
+            what, _, token = rest.partition(":")
+            r = await run_in_threadpool(care.answer, token, what)
+            await run_in_threadpool(tg.call, "answerCallbackQuery", callback_query_id=cq["id"],
+                                    text="✓" if r.get("ok") else "This reminder has expired")
+            m = cq.get("message") or {}
+            if m:
+                await run_in_threadpool(tg.call, "editMessageReplyMarkup", chat_id=m["chat"]["id"], message_id=m["message_id"],
+                                        reply_markup={"inline_keyboard": []})
+                if r.get("ok") and what == "taken":
+                    await run_in_threadpool(tg.say, m["chat"]["id"], f"✓ {tg.esc(r.get('label', ''))}")
+        return
+    msg = update.get("message") or {}
+    chat = (msg.get("chat") or {})
+    if chat.get("type") != "private":
+        return
+    cid = chat["id"]
+    text = (msg.get("text") or msg.get("caption") or "").strip()
+    reply = lambda t, b=None: run_in_threadpool(tg.say, cid, t, b)  # noqa: E731
+
+    if text.startswith("/start"):
+        code = text.partition(" ")[2].strip()
+        uid = await run_in_threadpool(tg.redeem, code, cid) if code else None
+        if not uid:
+            u = await run_in_threadpool(tg.user_for_chat, cid)
+            await reply(f"Namaste {tg.esc(u['name'])}! " + TG_HELP if u else
+                        f"This is a private assistant. Ask {tg.esc(brain.OWNER)} for your personal link.")
+            return
+        u = await run_in_threadpool(lambda: store.q("SELECT name FROM users WHERE id = ?", (uid,), one=True))
+        await reply(f"✓ Linked. Namaste {tg.esc(u['name'])}!\n\n" + TG_HELP)
+        return
+    user = await run_in_threadpool(tg.user_for_chat, cid)
+    if not user:
+        await reply(f"This is a private assistant. Ask {tg.esc(brain.OWNER)} for your personal link.")
+        return
+    lang = await run_in_threadpool(_tg_lang, user)
+    await run_in_threadpool(tg.call, "sendChatAction", chat_id=cid, action="typing")
+
+    # voice note -> text
+    vfile = (msg.get("voice") or msg.get("audio") or {}).get("file_id")
+    if vfile:
+        raw = await run_in_threadpool(tg.download, vfile)
+        try:
+            text = await ears.transcribe(raw, "voice.ogg", "audio/ogg", lang if lang != "or-IN" else "hinglish") if raw else ""
+        except Exception as e:
+            log.warning("voice note failed: %s", e)
+            text = ""
+        if not text:
+            await reply("Sorry, I couldn't hear that clearly. Try again, or type it.")
+            return
+        await reply(f"🎙 <i>{tg.esc(text)}</i>")
+
+    # screenshot -> Kavach
+    if msg.get("photo"):
+        raw = await run_in_threadpool(tg.download, msg["photo"][-1]["file_id"])
+        image = "data:image/jpeg;base64," + base64.b64encode(raw).decode()
+        v = await kavach.check(text=text, image=image, lang=lang)
+        await run_in_threadpool(_quiet, _alert_owner, user, v)
+        await reply(tg.verdict_text(v))
+        return
+
+    forwarded = bool(msg.get("forward_origin") or msg.get("forward_date"))
+    low = text.lower()
+    if forwarded or low.startswith("kavach ") or low.startswith("/kavach "):
+        body = text if forwarded else text.split(" ", 1)[1]
+        v = await kavach.check(text=body, image=None, lang=lang)
+        await run_in_threadpool(_quiet, _alert_owner, user, v)
+        await reply(tg.verdict_text(v))
+        return
+    if low in ("/kavach", "kavach"):
+        await reply("🛡 Forward me the doubtful message (long-press → Forward → SAARTHI), or send a screenshot.")
+        return
+    if low in ("/help", "help"):
+        await reply(TG_HELP)
+        return
+    if low in ("/brief", "brief", "brief me"):
+        b = await life.brief(user, lang)
+        await reply(f"☀️ {tg.esc(b['text'])}")
+        return
+    if low in ("/bills", "bills"):
+        if user["role"] != "owner":
+            await reply("That list is only for " + tg.esc(brain.OWNER) + ".")
+            return
+        items = await run_in_threadpool(store.life, user["id"])
+        lines = [f"• {tg.esc(i['title'])}{' · ' + tg.esc(i['amount']) if i['amount'] else ''}{' · due ' + i['due'] if i['due'] else ''}" for i in items[:15]]
+        await reply("<b>Kaagaz &amp; Vachan</b>\n" + ("\n".join(lines) if lines else "Nothing open. Scan Gmail from the console."))
+        return
+    if not text:
+        await reply(TG_HELP)
+        return
+
+    # a normal chat turn, with the same memory as the console
+    day = time.strftime("%Y-%m-%d")
+    if _usage[day] >= DAILY_LIMIT:
+        await reply("Daily limit reached. Try again tomorrow.")
+        return
+    _usage[day] += 1
+    uid, family = user["id"], user["role"] == "family"
+    hist = (await run_in_threadpool(_quiet, store.history, uid, 20, default=[])) or []
+    hist = hist + [{"role": "user", "content": text[:6000]}]
+    saved = await run_in_threadpool(_quiet, store.notes, uid, default=[]) or []
+    await run_in_threadpool(_quiet, store.add_message, uid, "user", text[:6000])
+    out, extra = [], []
+    async for ev in brain.respond(hist, [n["text"] for n in saved], lang, who=user["name"], family=family):
+        if ev["type"] == "delta":
+            out.append(ev["text"])
+        elif ev["type"] == "action":
+            if ev["name"] == "remember":
+                await run_in_threadpool(_quiet, store.add_note, uid, ev["arg"][:300])
+                extra.append("📝 Saved to memory")
+            elif ev["name"] == "open":
+                extra.append(f"🔗 {tg.esc(ev['arg'])}")
+            elif ev["name"] == "search":
+                from urllib.parse import quote_plus
+                extra.append(f"🔎 https://www.google.com/search?q={quote_plus(ev['arg'])}")
+        elif ev["type"] == "error":
+            out.append("\n(" + ev["message"][:200] + ")")
+    answer = "".join(out).strip()
+    if answer:
+        await run_in_threadpool(_quiet, store.add_message, uid, "assistant", answer)
+    await reply("\n".join([tg.esc(answer) or "…"] + extra))
 
 
 # ------------------------------------------------------------------ app install bits

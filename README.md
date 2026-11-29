@@ -30,6 +30,17 @@ do now, a one-tap **Call 1930**, a ready-to-paste report for cybercrime.gov.in, 
 - On an Android phone (after deploying to Render): open your SAARTHI address in Chrome, menu > **Install app**.
   Then in WhatsApp/SMS, long-press a message > **Share** > **SAARTHI** and Kavach checks it straight away.
 
+## Telegram + the 7 AM brief (v0.8)
+
+- **Your private SAARTHI bot.** Create a bot with @BotFather, paste its token in the Telegram panel (on your Render
+  address). Then tap **Get link** for yourself and each family member; one tap in Telegram links them.
+- **On Telegram:** chat with the same memory as the console, send **voice notes** (Whisper), **forward** any doubtful
+  message or send a **screenshot** for a Kavach check, `/brief`, `/bills`.
+- **Alerts reach Telegram too:** family scam alerts, missed medicines, "not feeling well".
+  Family members linked on Telegram get their medicine check-ins there, with tap-to-answer buttons.
+- **Morning brief at 7:00 IST** (change with `BRIEF_AT`), sent by the reminder clock to your phone and Telegram.
+- Security: Telegram must present both the secret webhook path and a secret header; unknown chats get "private assistant".
+
 ## SAARTHI Ghar: the Maa-Papa loop (v0.7)
 
 - When a family member logs in, SAARTHI becomes **Ghar**: big tiles in Odia, Hindi, Hinglish or English for
