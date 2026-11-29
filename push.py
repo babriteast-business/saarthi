@@ -45,17 +45,15 @@ def public_key() -> str:
     return _public
 
 
-def send_to_owner(title: str, body: str, url: str = "/?alerts=1") -> int:
-    """Notify every phone/browser the owner turned alerts on for. Returns how many got it."""
+def _send(targets: list[dict], payload: dict) -> int:
     if not _vapid:
         return 0
     from pywebpush import WebPushException, webpush
 
     sent = 0
-    for t in store.push_targets("owner"):
+    for t in targets:
         try:
-            webpush(subscription_info=json.loads(t["sub"]),
-                    data=json.dumps({"title": title, "body": body, "url": url}),
+            webpush(subscription_info=json.loads(t["sub"]), data=json.dumps(payload, ensure_ascii=False),
                     vapid_private_key=_vapid, vapid_claims={"sub": SUBJECT}, ttl=86400)
             sent += 1
         except WebPushException as e:
@@ -64,6 +62,22 @@ def send_to_owner(title: str, body: str, url: str = "/?alerts=1") -> int:
                 store.drop_push(t["endpoint"])
             else:
                 log.warning("push failed: %s", e)
-        except Exception as e:  # never let a notification problem break Kavach
+        except Exception as e:  # a notification problem must never break the feature that sent it
             log.warning("push failed: %s", e)
     return sent
+
+
+def send_to_owner(title: str, body: str, url: str = "/?alerts=1") -> int:
+    """Notify every phone/browser the owner turned alerts on for. Returns how many got it."""
+    return _send(store.push_targets("owner"), {"title": title, "body": body, "url": url})
+
+
+def send_to_user(uid: int, title: str, body: str, url: str = "/", actions: list[dict] | None = None,
+                 data: dict | None = None, tag: str = "saarthi") -> int:
+    """Notify one person's phones. `actions` are buttons on the notification (Android)."""
+    payload = {"title": title, "body": body, "url": url, "tag": tag}
+    if actions:
+        payload["actions"] = actions
+    if data:
+        payload["data"] = data
+    return _send(store.push_for_user(uid), payload)

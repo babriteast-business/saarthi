@@ -130,6 +130,11 @@ async def facts(user: dict) -> dict:
     f["promises_theirs"] = [{**i, "when": _when(i["due"])} for i in _due_soon([i for i in items if i["kind"] == "promise_theirs"], 0)][:5]
     day_ago = int(now.timestamp()) - 86400
     f["family_alerts"] = [a for a in store.family_alerts(unseen_only=False) if a["created"] > day_ago][:5]
+    try:
+        import care
+        f["family_medicines_last_24h"] = care.summary(1)
+    except Exception:
+        pass
     return f
 
 
@@ -142,6 +147,8 @@ def _plain(f: dict) -> str:
         parts.append(f"{b['title']}{' ' + b['amount'] if b['amount'] else ''} due {b['when']}.")
     if f.get("promises_mine"):
         parts.append(f"{len(f['promises_mine'])} promise(s) of yours due: " + "; ".join(p["title"] for p in f["promises_mine"]) + ".")
+    for c in f.get("family_medicines_last_24h", []):
+        parts.append(f"{c['name']}: {c['taken']} dose(s) taken" + (f", missed {', '.join(c['missed_items'])}" if c["missed"] else "") + ".")
     for a in f.get("family_alerts", []):
         parts.append(f"Kavach flagged a {a['risk']} message for {a['name']}.")
     if f.get("weather") and f["weather"] != "unavailable":
@@ -156,7 +163,7 @@ async def brief(user: dict, lang: str) -> dict:
     rule = brain.LANG_RULES.get(lang, brain.LANG_RULES["hinglish"])
     prompt = (f"Write SAARTHI's spoken morning brief for {f['name']}: one short paragraph, 4-6 sentences, warm and crisp like "
               f"a trusted butler. Order: greeting, today's calendar, money/renewals due (amount + when), promises due, family "
-              f"safety alerts, weather last. Mention only what's in the facts; skip empty parts; no lists, no markdown, "
+              f"safety alerts and whether parents took their medicines (family_medicines_last_24h: say who missed what), weather last. Mention only what's in the facts; skip empty parts; no lists, no markdown, "
               f"never invent anything. {rule}\n\nFACTS (JSON):\n{json.dumps(f, ensure_ascii=False, default=str)[:6000]}")
     try:
         text = (await brain.complete([{"role": "user", "content": prompt}], max_tokens=500)).strip()

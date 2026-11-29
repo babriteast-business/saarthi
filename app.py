@@ -27,6 +27,7 @@ from pydantic import BaseModel, Field  # noqa: E402
 from starlette.concurrency import run_in_threadpool  # noqa: E402
 
 import brain  # noqa: E402
+import care  # noqa: E402
 import ears  # noqa: E402
 import google_link  # noqa: E402
 import life  # noqa: E402
@@ -183,7 +184,11 @@ def unlock(user: dict = Depends(current_user)):
 
 @app.get("/api/me")
 def me(user: dict = Depends(current_user)):
-    return {"name": user["name"], "role": user["role"], "memory": DB["kind"] if DB["ok"] else "off"}
+    out = {"name": user["name"], "role": user["role"], "memory": DB["kind"] if DB["ok"] else "off", "owner": brain.OWNER}
+    if DB["ok"] and user["role"] == "family":
+        out.update(lang=care.lang_of(user["id"]), consent=care.consented(user["id"]),
+                   owner_phone=store.setting("owner_phone") or "")
+    return out
 
 
 @app.post("/api/logout")
@@ -198,12 +203,20 @@ def logout(x_saarthi_session: str | None = Header(default=None)):
 class FamilyIn(BaseModel):
     name: str = Field(min_length=1, max_length=40)
     pin: str = Field(pattern=r"^\d{4,8}$")
+    lang: str = Field(default="or-IN", pattern="^(or-IN|hi-IN|hinglish|en-IN)$")
 
 
 @app.get("/api/family")
 def family_list(user: dict = Depends(owner_only)):
     need_db()
-    return {"family": store.family()}
+    fam = store.family()
+    for f in fam:
+        f["lang"] = care.lang_of(f["id"])
+        f["consent"] = care.consented(f["id"])
+        f["meds"] = store.meds(f["id"])
+        f["today"] = care.today(f["id"])
+        f["phones"] = len(store.push_for_user(f["id"]))
+    return {"family": fam, "owner_phone": store.setting("owner_phone") or "", "clock": _clock_status()}
 
 
 @app.post("/api/family")
@@ -213,9 +226,11 @@ def family_add(body: FamilyIn, user: dict = Depends(owner_only)):
     if name.lower() == brain.OWNER.lower():
         raise HTTPException(400, "Pick a different name")
     try:
-        return store.add_family(name, body.pin)
+        u = store.add_family(name, body.pin)
     except ValueError as e:
         raise HTTPException(409, str(e))
+    store.uset(u["id"], "lang", body.lang)
+    return u
 
 
 @app.delete("/api/family/{uid}")
@@ -320,7 +335,7 @@ _shared: dict[str, tuple[float, dict]] = {}  # things shared from other apps, ke
 def _alert_owner(user: dict, v: dict) -> None:
     """Family member got a risky message: log it (verdict only, never the message) and ping the owner."""
     store.log_kavach(user["id"], v["risk"], v.get("scam_type") or "", v.get("headline") or "")
-    if user["role"] == "family" and v["risk"] in ("high", "suspicious"):
+    if user["role"] == "family" and v["risk"] in ("high", "suspicious") and care.consented(user["id"]):
         v["owner_told"] = True
         label = "HIGH RISK" if v["risk"] == "high" else "Suspicious"
         push.send_to_owner(f"Kavach: {user['name']} got a {label.lower()} message",
@@ -389,7 +404,7 @@ class SubIn(BaseModel):
 
 
 @app.post("/api/push/subscribe")
-def push_subscribe(body: SubIn, user: dict = Depends(owner_only)):
+def push_subscribe(body: SubIn, user: dict = Depends(current_user)):
     need_db()
     sub = body.subscription
     endpoint = str(sub.get("endpoint", ""))
@@ -400,10 +415,133 @@ def push_subscribe(body: SubIn, user: dict = Depends(owner_only)):
 
 
 @app.post("/api/push/test")
-def push_test(user: dict = Depends(owner_only)):
+def push_test(user: dict = Depends(current_user)):
     need_db()
-    n = push.send_to_owner("SAARTHI alerts are on", "Kavach will tell you here when family gets a risky message.")
+    if user["role"] == "owner":
+        n = push.send_to_owner("SAARTHI alerts are on", "Kavach will tell you here when family gets a risky message.")
+    else:
+        msg = {"or-IN": "ଏବେ SAARTHI ଆପଣଙ୍କୁ ଔଷଧ ସମୟରେ ମନେ ପକାଇବ।", "hi-IN": "अब SAARTHI आपको दवाई के समय याद दिलाएगा।",
+               "hinglish": "Ab SAARTHI aapko dawai ke time yaad dilayega.", "en-IN": "SAARTHI will now remind you at medicine time."}
+        n = push.send_to_user(user["id"], "SAARTHI", msg[care.lang_of(user["id"])])
     return {"sent": n}
+
+
+# ------------------------------------------------------------------ SAARTHI Ghar: care loop
+
+def _cron_key() -> str:
+    k = os.getenv("CRON_SECRET", "") or store.setting("cron_key")
+    if not k:
+        k = secrets.token_urlsafe(18)
+        store.set_setting("cron_key", k)
+    return k
+
+
+def _clock_status() -> dict:
+    last = int(store.setting("cron_last") or 0)
+    return {"key": _cron_key(), "last": last, "ok": time.time() - last < 15 * 60}
+
+
+@app.api_route("/api/cron", methods=["GET", "POST"])
+def cron(key: str = ""):
+    """Called every 5 minutes by a free scheduler (cron-job.org). Also keeps the free Render service awake."""
+    need_db()
+    if not hmac.compare_digest(key.encode(), _cron_key().encode()):
+        raise HTTPException(403, "Wrong key")
+    store.set_setting("cron_last", str(int(time.time())))
+    return care.tick()
+
+
+class MedIn(BaseModel):
+    user_id: int
+    label: str = Field(min_length=1, max_length=60)
+    at: str = Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+
+
+@app.post("/api/care/meds")
+def care_add(body: MedIn, user: dict = Depends(owner_only)):
+    need_db()
+    if not any(f["id"] == body.user_id for f in store.family()):
+        raise HTTPException(404, "No such family member")
+    store.add_med(body.user_id, " ".join(body.label.split()), body.at)
+    return {"meds": store.meds(body.user_id)}
+
+
+@app.delete("/api/care/meds/{mid}")
+def care_remove(mid: int, user: dict = Depends(owner_only)):
+    need_db()
+    store.remove_med(mid)
+    return {"ok": True}
+
+
+class PhoneIn(BaseModel):
+    phone: str = Field(pattern=r"^\+?[\d ]{10,15}$")
+
+
+@app.post("/api/settings/phone")
+def owner_phone(body: PhoneIn, user: dict = Depends(owner_only)):
+    need_db()
+    store.set_setting("owner_phone", body.phone.replace(" ", ""))
+    return {"ok": True}
+
+
+@app.get("/api/care/week")
+def care_week(user: dict = Depends(owner_only)):
+    need_db()
+    return {"summary": care.summary(7)}
+
+
+@app.get("/api/care/me")
+def care_me(user: dict = Depends(current_user)):
+    need_db()
+    return {"today": care.today(user["id"]), "consent": care.consented(user["id"]), "lang": care.lang_of(user["id"])}
+
+
+class ConsentIn(BaseModel):
+    yes: bool
+
+
+@app.post("/api/care/consent")
+def care_consent(body: ConsentIn, user: dict = Depends(current_user)):
+    need_db()
+    store.uset(user["id"], "consent", str(int(time.time())) if body.yes else None)
+    return {"consent": body.yes}
+
+
+class LangIn(BaseModel):
+    lang: str = Field(pattern="^(or-IN|hi-IN|hinglish|en-IN)$")
+
+
+@app.post("/api/care/lang")
+def care_lang(body: LangIn, user: dict = Depends(current_user)):
+    need_db()
+    store.uset(user["id"], "lang", body.lang)
+    return {"ok": True}
+
+
+class AnswerIn(BaseModel):
+    token: str = Field(min_length=10, max_length=60)
+    what: str = Field(pattern="^(taken|later)$")
+
+
+@app.post("/api/care/answer")
+def care_answer(body: AnswerIn):
+    """Tapped on the notification itself; the one-time token in it is the permission."""
+    need_db()
+    return care.answer(body.token, body.what)
+
+
+@app.post("/api/care/taken")
+def care_taken(user: dict = Depends(current_user)):
+    need_db()
+    return care.taken_latest(user["id"])
+
+
+@app.post("/api/care/unwell")
+def care_unwell(user: dict = Depends(current_user)):
+    need_db()
+    if user["role"] != "family":
+        raise HTTPException(400, "This button is for family members")
+    return {"sent": care.unwell(user)}
 
 
 # ------------------------------------------------------------------ Google: wizard, Kaagaz, Vachan, Brief
@@ -554,12 +692,19 @@ self.addEventListener('push', e => {
   try { d = e.data.json(); } catch (_) { d = { title: 'SAARTHI', body: e.data ? e.data.text() : '' }; }
   e.waitUntil(self.registration.showNotification(d.title || 'SAARTHI', {
     body: d.body || '', icon: '/assets/icon-192.png', badge: '/assets/icon-192.png',
-    tag: 'kavach', renotify: true, requireInteraction: true, vibrate: [200, 100, 200], data: { url: d.url || '/' }
+    tag: d.tag || 'kavach', renotify: true, requireInteraction: true, vibrate: [200, 100, 200],
+    actions: d.actions || [], data: Object.assign({ url: d.url || '/' }, d.data || {})
   }));
 });
 self.addEventListener('notificationclick', e => {
   e.notification.close();
-  const url = (e.notification.data && e.notification.data.url) || '/';
+  const nd = e.notification.data || {};
+  if (nd.care && (e.action === 'taken' || e.action === 'later')) { // answered right on the notification
+    e.waitUntil(fetch('/api/care/answer', { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ token: nd.care, what: e.action }) }));
+    return;
+  }
+  const url = nd.url || '/';
   e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(list => {
     for (const c of list) { if ('focus' in c) { c.navigate(url); return c.focus(); } }
     return self.clients.openWindow(url);

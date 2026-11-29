@@ -30,6 +30,19 @@ do now, a one-tap **Call 1930**, a ready-to-paste report for cybercrime.gov.in, 
 - On an Android phone (after deploying to Render): open your SAARTHI address in Chrome, menu > **Install app**.
   Then in WhatsApp/SMS, long-press a message > **Share** > **SAARTHI** and Kavach checks it straight away.
 
+## SAARTHI Ghar: the Maa-Papa loop (v0.7)
+
+- When a family member logs in, SAARTHI becomes **Ghar**: big tiles in Odia, Hindi, Hinglish or English for
+  Scam check, Call (your number), "I took my medicine" and "Not feeling well", plus today's medicines.
+- **Consent first:** the first screen explains, in their language, exactly what you will see (medicine yes/no, scam
+  alerts, not-well). Nothing is shared until they agree.
+- **Medicine check-ins:** add times per person under Family & alerts. At each time their phone asks
+  ("BP tablet khaileni ki?") with **Taken / Later** buttons on the notification; a second nudge after 45 minutes; no
+  answer in 2 hours counts as missed; **two misses in a row alert you**. "Not feeling well" alerts you at once.
+- **The clock:** Render's free plan sleeps, so a free scheduler (cron-job.org) calls `/api/cron?key=…` every 5 minutes.
+  The panel shows the exact link to paste. It also keeps SAARTHI awake.
+- Your morning Brief now says who took or missed their medicines.
+
 ## Kaagaz, Vachan and the morning Brief (v0.6)
 
 - **Connect Google** (owner only): a 5-step wizard inside SAARTHI (Kaagaz & Vachan panel). It uses a Google Cloud

@@ -415,6 +415,7 @@ async function loadMe(fresh = false) {
     if (r?.ok) { store.set("session", (await r.json()).token); store.set("key", ""); }
   }
   userChip();
+  if (me?.role === "family" && synced()) enterGhar(); else leaveGhar();
   $("#panel-family").hidden = me?.role !== "owner" || !synced();
   if (synced()) {
     const local = store.get("notes", []).filter((n) => !n.id); // notes saved before memory synced: move them up once
@@ -449,7 +450,7 @@ async function logout(switchUser = false) {
   ["session", "key"].forEach((k) => store.set(k, ""));
   store.set("notes", []); store.set("history", []); history = [];
   me = null; userChip(); memory();
-  $("#panel-family").hidden = true; $("#panel-life").hidden = true; realAgenda = null; agenda(); $("#convo").innerHTML = "";
+  leaveGhar(); $("#panel-family").hidden = true; $("#panel-life").hidden = true; realAgenda = null; agenda(); $("#convo").innerHTML = "";
   log("Logged out on this device", "local");
   await checkBrain();
   if (brain.locked || switchUser) unlockCard(null);
@@ -462,32 +463,152 @@ $("#chip-user").onclick = () => {
   box.querySelector('[data-a="out"]').onclick = () => logout();
 };
 
-// owner: family logins
+// owner: family logins, their medicines, your number, the reminder clock
+const LANG_NAME = { "or-IN": "Odia", "hi-IN": "Hindi", hinglish: "Hinglish", "en-IN": "English" };
+const ST_TXT = { taken: "✓ taken", missed: "✗ missed", sent: "asked…", upcoming: "later", unknown: "—" };
 async function loadFamily() {
   const r = await api("/api/family").catch(() => null);
   if (!r?.ok) return;
-  const fam = (await r.json()).family;
-  $("#family").innerHTML = fam.length ? fam.map((u) => `<li><span>${esc(u.name)}</span><button data-rm="${u.id}" data-name="${esc(u.name)}" aria-label="Remove ${esc(u.name)}">Remove</button></li>`).join("") : `<li class="empty">No family logins yet. Add Maa and Bapa below.</li>`;
+  const j = await r.json(), fam = j.family;
+  if (j.owner_phone && !$("#own-phone").value) $("#own-phone").value = j.owner_phone;
+  $("#family").innerHTML = fam.length ? fam.map((u) => `<div class="fam" data-uid="${u.id}">
+      <div class="fam-h"><b>${esc(u.name)}</b><small>${LANG_NAME[u.lang] || ""} · ${u.consent ? "agreed ✓" : "consent pending"} · ${u.phones ? `${u.phones} phone${u.phones > 1 ? "s" : ""} with reminders` : "reminders not on yet"}</small></div>
+      <ul class="meds">${u.today.length ? u.today.map((m) => `<li><span>${esc(m.at)} · ${esc(m.label)}</span><span class="st-${m.status}">${ST_TXT[m.status] || m.status}</span></li>`).join("") : `<li><span>No medicine times yet</span></li>`}</ul>
+      ${u.meds.length ? `<div class="hint">${u.meds.map((m) => `${esc(m.at)} ${esc(m.label)} <button class="x" data-rmmed="${m.id}" aria-label="Remove ${esc(m.label)}">✕</button>`).join(" · ")}</div>` : ""}
+      <form class="med-add"><input name="label" placeholder="Medicine, e.g. BP tablet" maxlength="60" required><input name="at" type="time" required><button class="btn">Add</button></form>
+      <button class="x" data-rm="${u.id}" data-name="${esc(u.name)}">Remove ${esc(u.name)}'s login</button></div>`).join("")
+    : `<p class="hint">No family yet. Add Maa and Bapa below.</p>`;
+  renderClock(j.clock);
 }
+function renderClock(c) {
+  if (!c) return;
+  const url = `${location.origin}/api/cron?key=${c.key}`;
+  const ago = c.last ? Math.round((Date.now() / 1000 - c.last) / 60) : null;
+  $("#clock-box").innerHTML = c.ok ? `<p class="clock-ok">Running ✓ · last tick ${ago} min ago</p>`
+    : `<p class="clock-off">${c.last ? `Stopped · last tick ${ago} min ago` : "Not set up yet"}. Medicine reminders need it.</p>
+      <ol><li>Open <a href="https://cron-job.org/en/signup/" target="_blank" rel="noopener">cron-job.org</a> (free) and sign up.</li><li><b>Create cronjob</b> → paste this URL → every <b>5 minutes</b> → Create.</li></ol>
+      <div class="wz-copy"><code>${esc(url)}</code><button class="btn" type="button" data-copy="${esc(url)}">Copy</button></div>
+      <p class="hint">Keep this link private. It also keeps SAARTHI awake, so replies are instant.</p>`;
+}
+$("#clock-box").addEventListener("click", (e) => { const c = e.target.closest("[data-copy]"); if (c) { navigator.clipboard?.writeText(c.dataset.copy); c.textContent = "Copied ✓"; } });
 $("#family").addEventListener("click", async (e) => {
+  const m = e.target.closest("[data-rmmed]");
+  if (m) { await api(`/api/care/meds/${m.dataset.rmmed}`, { method: "DELETE" }).catch(() => null); loadFamily(); return; }
   const b = e.target.closest("[data-rm]"); if (!b) return;
   if (b.dataset.confirm !== "1") { b.dataset.confirm = "1"; b.textContent = "Tap again to remove"; return; }
   await api(`/api/family/${b.dataset.rm}`, { method: "DELETE" }).catch(() => null);
   log(`Removed ${b.dataset.name}'s login`, "local"); loadFamily();
 });
+$("#family").addEventListener("submit", async (e) => {
+  const f = e.target.closest(".med-add"); if (!f) return;
+  e.preventDefault();
+  const uid = +f.closest("[data-uid]").dataset.uid, label = f.label.value.trim(), at = f.at.value;
+  const r = await api("/api/care/meds", { method: "POST", body: JSON.stringify({ user_id: uid, label, at }) }).catch(() => null);
+  if (r?.ok) { log(`Medicine time added: ${at} ${label}`, "local"); loadFamily(); }
+});
+$("#phone-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const r = await api("/api/settings/phone", { method: "POST", body: JSON.stringify({ phone: $("#own-phone").value.trim() }) }).catch(() => null);
+  e.target.querySelector("button").textContent = r?.ok ? "Saved ✓" : "Check the number";
+});
 $("#fam-add").addEventListener("submit", async (e) => {
   e.preventDefault();
-  const name = $("#fam-name").value.trim(), pin = $("#fam-pin").value.trim();
-  const r = await api("/api/family", { method: "POST", body: JSON.stringify({ name, pin }) }).catch(() => null);
+  const name = $("#fam-name").value.trim(), pin = $("#fam-pin").value.trim(), flang = $("#fam-lang").value;
+  const r = await api("/api/family", { method: "POST", body: JSON.stringify({ name, pin, lang: flang }) }).catch(() => null);
   if (r?.ok) {
     $("#fam-name").value = ""; $("#fam-pin").value = "";
-    say("sa", `Added <b>${esc(name)}</b>. On their phone: open SAARTHI, tap <b>Family</b>, type <b>${esc(name)}</b> and the PIN you chose.`);
+    say("sa", `Added <b>${esc(name)}</b>. On their phone: open SAARTHI, tap <b>Family</b>, type <b>${esc(name)}</b> and the PIN. Then add their medicine times here.`);
     log(`Added ${name}'s login`, "local"); loadFamily();
   } else {
     const j = r ? await r.json().catch(() => ({})) : {};
     say("sa", `<p class="err">${esc(typeof j.detail === "string" ? j.detail : "Use a name and a 4-8 digit PIN.")}</p>`);
   }
 });
+
+// ---------------- SAARTHI Ghar: what Maa and Bapa see ----------------
+const GT = {
+  "or-IN": { ph: "କହନ୍ତୁ କିମ୍ବା ଲେଖନ୍ତୁ…", hello: "ନମସ୍କାର {name}", scam: "ଠକେଇ ଯାଞ୍ଚ", scamS: "ସନ୍ଦେହଜନକ ମେସେଜ୍ ଦେଖାନ୍ତୁ", call: "{owner} କୁ କଲ୍", callS: "ଗୋଟିଏ ଟ୍ୟାପ୍ ରେ", took: "ଔଷଧ ଖାଇଲି", tookS: "ଟ୍ୟାପ୍ କରି ଜଣାନ୍ତୁ", unwell: "ଦେହ ଭଲ ଲାଗୁନି", unwellS: "{owner} ଙ୍କୁ ଜଣାଇବି",
+    meds: "ଆଜିର ଔଷଧ", none: "ଆଜି କୌଣସି ଔଷଧ ସମୟ ନାହିଁ", st: { taken: "✓ ଖାଇଲେ", missed: "✗ ଛାଡ଼ିଗଲା", sent: "ଅପେକ୍ଷା", upcoming: "ବାକି ଅଛି", unknown: "—" },
+    push: "ଔଷଧ ମନେ ପକାଇବା ଚାଲୁ କରନ୍ତୁ", pushOn: "✓ ମନେ ପକାଇବା ଚାଲୁ ଅଛି", unwellAsk: "{owner} ଙ୍କୁ ଜଣାଇବି କି?", yesTell: "ହଁ, ଜଣାନ୍ତୁ", no: "ନା",
+    unwellSent: "{owner} ଙ୍କୁ ଜଣାଇ ଦେଲି। ସେ ଶୀଘ୍ର କଲ୍ କରିବେ।", tookDone: "ବହୁତ ଭଲ! {label} ଲେଖି ରଖିଲି।", tookNone: "ଏବେ କୌଣସି ଔଷଧ ବାକି ନାହିଁ।", ask: "{label} ଖାଇଲେଣି କି?", yes: "✓ ଖାଇଲି", later: "ପରେ ଖାଇବି",
+    cT: "ଆପଣଙ୍କ ଅନୁମତି", cB: "SAARTHI ଆପଣଙ୍କ ଫୋନରୁ {owner} ଙ୍କୁ କେବଳ ଏତିକି ଜଣାଇବ: ଔଷଧ ଖାଇଲେ କି ନାହିଁ, ଠକେଇ ମେସେଜ୍ ଆସିଲେ ସତର୍କ ସୂଚନା, ଆଉ ଦେହ ଭଲ ନଥିଲେ। ଆପଣଙ୍କ ମେସେଜ୍ କିମ୍ବା କଥାବାର୍ତ୍ତା ସେ ଦେଖିପାରିବେ ନାହିଁ। ଯେତେବେଳେ ଚାହିଁବେ ବନ୍ଦ କରିପାରିବେ।", agree: "ହଁ, ଠିକ୍ ଅଛି", noCall: "{owner} ଙ୍କ ନମ୍ବର ଏପର୍ଯ୍ୟନ୍ତ ସେଭ୍ ହୋଇନାହିଁ।" },
+  "hi-IN": { ph: "बोलिए या लिखिए…", hello: "नमस्ते {name}", scam: "धोखा जाँचें", scamS: "शक वाला मैसेज दिखाइए", call: "{owner} को कॉल", callS: "एक टैप में", took: "दवाई ले ली", tookS: "टैप करके बताइए", unwell: "तबीयत ठीक नहीं", unwellS: "{owner} को बताऊँगा",
+    meds: "आज की दवाई", none: "आज कोई दवाई का समय नहीं", st: { taken: "✓ ले ली", missed: "✗ छूट गई", sent: "इंतज़ार", upcoming: "बाकी है", unknown: "—" },
+    push: "दवाई की याद चालू करें", pushOn: "✓ याद दिलाना चालू है", unwellAsk: "{owner} को बता दूँ?", yesTell: "हाँ, बताइए", no: "नहीं",
+    unwellSent: "{owner} को बता दिया। वो जल्दी कॉल करेंगे।", tookDone: "बहुत अच्छा! {label} लिख लिया।", tookNone: "अभी कोई दवाई बाकी नहीं है।", ask: "{label} ले ली क्या?", yes: "✓ ले ली", later: "थोड़ी देर में",
+    cT: "आपकी अनुमति", cB: "SAARTHI आपके फ़ोन से {owner} को सिर्फ़ इतना बताएगा: दवाई ली या नहीं, धोखे वाला मैसेज आए तो चेतावनी, और तबीयत ठीक न हो तो। आपके मैसेज या बातचीत वो नहीं देख सकते। जब चाहें बंद कर सकते हैं।", agree: "हाँ, ठीक है", noCall: "{owner} का नंबर अभी सेव नहीं है।" },
+  hinglish: { ph: "Boliye ya likhiye…", hello: "Namaste {name}", scam: "Scam check", scamS: "Shak wala message dikhaiye", call: "{owner} ko call", callS: "Ek tap mein", took: "Dawai le li", tookS: "Tap karke bataiye", unwell: "Tabiyat theek nahi", unwellS: "{owner} ko bataunga",
+    meds: "Aaj ki dawai", none: "Aaj koi dawai ka time nahi", st: { taken: "✓ Le li", missed: "✗ Chhoot gayi", sent: "Intezaar", upcoming: "Baaki hai", unknown: "—" },
+    push: "Dawai ki yaad chaalu karein", pushOn: "✓ Yaad dilana chaalu hai", unwellAsk: "{owner} ko bata doon?", yesTell: "Haan, bataiye", no: "Nahi",
+    unwellSent: "{owner} ko bata diya. Woh jaldi call karenge.", tookDone: "Bahut achha! {label} likh liya.", tookNone: "Abhi koi dawai baaki nahi hai.", ask: "{label} le li kya?", yes: "✓ Le li", later: "Thodi der mein",
+    cT: "Aapki anumati", cB: "SAARTHI aapke phone se {owner} ko sirf itna batayega: dawai li ya nahi, scam message aaye toh warning, aur tabiyat theek na ho toh. Aapke messages ya baatein woh nahi dekh sakte. Jab chahein band kar sakte hain.", agree: "Haan, theek hai", noCall: "{owner} ka number abhi save nahi hai." },
+  "en-IN": { ph: "Speak or type…", hello: "Hello {name}", scam: "Scam check", scamS: "Show a doubtful message", call: "Call {owner}", callS: "One tap", took: "I took my medicine", tookS: "Tap to tell", unwell: "Not feeling well", unwellS: "I'll tell {owner}",
+    meds: "Today's medicines", none: "No medicine times today", st: { taken: "✓ Taken", missed: "✗ Missed", sent: "Waiting", upcoming: "Later", unknown: "—" },
+    push: "Turn on medicine reminders", pushOn: "✓ Reminders are on", unwellAsk: "Shall I tell {owner}?", yesTell: "Yes, tell him", no: "No",
+    unwellSent: "I've told {owner}. He'll call soon.", tookDone: "Well done! I've noted {label}.", tookNone: "No medicine is pending right now.", ask: "Have you taken your {label}?", yes: "✓ Taken", later: "Later",
+    cT: "Your permission", cB: "From your phone, SAARTHI tells {owner} only this: whether you took your medicine, a warning if a scam message comes, and if you aren't feeling well. He can't see your messages or conversations. You can turn this off any time.", agree: "Yes, that's fine", noCall: "{owner}'s number isn't saved yet." },
+};
+const gt = (k, vars = {}) => { const t = GT[me?.lang] || GT["or-IN"]; return (t[k] ?? GT["en-IN"][k] ?? k).replace(/\{(\w+)\}/g, (_, v) => esc(vars[v] ?? (v === "owner" ? me?.owner || OWNER_NAME : v === "name" ? me?.name || "" : ""))); };
+function gharRender() {
+  $("#g-hello").innerHTML = gt("hello");
+  $$(".ghar-lang [data-gl]").forEach((b) => b.setAttribute("aria-checked", String(b.dataset.gl === me.lang)));
+  const tile = (id, k) => { $(`#${id} b`).innerHTML = gt(k); $(`#${id} span`).innerHTML = gt(k + "S"); };
+  tile("g-scam", "scam"); tile("g-call", "call"); tile("g-took", "took"); tile("g-unwell", "unwell");
+  $("#g-call").href = me.owner_phone ? `tel:${me.owner_phone}` : "#";
+  $("#g-meds-h").innerHTML = gt("meds");
+  $("#g-c-title").innerHTML = gt("cT"); $("#g-c-body").innerHTML = gt("cB"); $("#g-agree").innerHTML = gt("agree"); $("#g-decline").innerHTML = gt("no");
+  $("#g-consent").hidden = !!me.consent;
+  $("#g-push").innerHTML = store.get("pushOn", false) ? gt("pushOn") : gt("push");
+  $("#q").placeholder = (GT[me.lang] || GT["or-IN"]).ph;
+}
+async function gharMeds() {
+  const r = await api("/api/care/me").catch(() => null);
+  if (!r?.ok) return;
+  const j = await r.json();
+  $("#g-meds").innerHTML = j.today.length ? j.today.map((m) => `<li class="${m.status}"><span>${esc(m.at)} · ${esc(m.label)}</span><em>${((GT[me?.lang] || GT["or-IN"]).st)[m.status] || ""}</em></li>`).join("") : `<li><span>${gt("none")}</span></li>`;
+}
+async function enterGhar() {
+  document.body.classList.add("ghar"); $("#ghar").hidden = false;
+  setLang(me.lang); gharRender(); gharMeds();
+}
+function leaveGhar() { document.body.classList.remove("ghar"); $("#ghar").hidden = true; }
+$$(".ghar-lang [data-gl]").forEach((b) => (b.onclick = async () => {
+  me.lang = b.dataset.gl; setLang(me.lang); gharRender(); gharMeds();
+  api("/api/care/lang", { method: "POST", body: JSON.stringify({ lang: me.lang }) }).catch(() => {});
+}));
+$("#g-agree").onclick = async () => { await api("/api/care/consent", { method: "POST", body: JSON.stringify({ yes: true }) }).catch(() => null); me.consent = true; gharRender(); log("Family consent given", "local"); };
+$("#g-decline").onclick = async () => { await api("/api/care/consent", { method: "POST", body: JSON.stringify({ yes: false }) }).catch(() => null); $("#g-consent").hidden = true; };
+$("#g-scam").onclick = () => kavachCard();
+$("#g-call").onclick = (e) => { if (!me.owner_phone) { e.preventDefault(); say("sa", gt("noCall")); } };
+$("#g-took").onclick = async () => {
+  const r = await api("/api/care/taken", { method: "POST" }).catch(() => null);
+  const j = r?.ok ? await r.json() : {};
+  const msg = j.ok ? gt("tookDone", { label: j.label }) : gt("tookNone");
+  say("sa", msg); speakPart(msg.replace(/<[^>]+>/g, "")); gharMeds();
+};
+$("#g-unwell").onclick = () => {
+  const box = say("sa", gt("unwellAsk"));
+  box.insertAdjacentHTML("beforeend", `<div class="row" style="margin-top:10px"><button class="btn go big" data-a="y">${gt("yesTell")}</button><button class="btn big" data-a="n">${gt("no")}</button></div>`);
+  box.querySelector('[data-a="n"]').onclick = () => box.querySelector(".row").remove();
+  box.querySelector('[data-a="y"]').onclick = async () => {
+    box.querySelector(".row").remove();
+    await api("/api/care/unwell", { method: "POST" }).catch(() => null);
+    const msg = gt("unwellSent"); say("sa", msg); speakPart(msg);
+  };
+};
+$("#g-push").onclick = () => enablePush($("#g-push"), gt("pushOn"));
+async function careAsk(token) { // opened from a reminder notification
+  const card = $("#g-ask");
+  const label = (await (await api("/api/care/me")).json()).today.find((m) => m.status === "sent")?.label || "";
+  card.hidden = false;
+  card.innerHTML = `<b>${gt("ask", { label })}</b><div class="row"><button class="btn go big" data-w="taken">${gt("yes")}</button><button class="btn big" data-w="later">${gt("later")}</button></div>`;
+  card.onclick = async (e) => {
+    const b = e.target.closest("[data-w]"); if (!b) return;
+    await fetch("/api/care/answer", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token, what: b.dataset.w }) }).catch(() => null);
+    card.hidden = true; gharMeds();
+    if (b.dataset.w === "taken") { const msg = gt("tookDone", { label }); say("sa", msg); speakPart(msg); }
+  };
+}
 
 // owner: Kavach alerts from family
 const announced = new Set(store.get("announced", []));
@@ -519,8 +640,8 @@ document.addEventListener("visibilitychange", () => { if (document.visibilitySta
 
 // owner: phone notifications
 const b64ToBytes = (b64) => { const s = atob((b64 + "=".repeat((4 - (b64.length % 4)) % 4)).replace(/-/g, "+").replace(/_/g, "/")); return Uint8Array.from(s, (c) => c.charCodeAt(0)); };
-$("#push-on").onclick = async () => {
-  const btn = $("#push-on"), note = (t) => { btn.textContent = t; };
+async function enablePush(btn, okText) {
+  const note = (t) => { btn.textContent = t; };
   try {
     if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) { note("This browser can't show alerts. Use Chrome, or install SAARTHI first"); return; }
     if ((await Notification.requestPermission()) !== "granted") { note("Notifications are blocked. Allow them in site settings, then tap again"); return; }
@@ -532,10 +653,11 @@ $("#push-on").onclick = async () => {
     const r = await api("/api/push/subscribe", { method: "POST", body: JSON.stringify({ subscription: sub.toJSON() }) });
     if (!r.ok) throw new Error(`server said ${r.status}`);
     const t = await (await api("/api/push/test", { method: "POST" })).json();
-    note(t.sent ? "Alerts are on ✓ (a test alert was sent)" : "Saved, but the test alert didn't go through");
-    store.set("pushOn", true); log("Turned on Kavach alerts on this device", "local");
+    note(t.sent ? okText : "Saved, but the test alert didn't go through");
+    store.set("pushOn", true); log("Turned on notifications on this device", "local");
   } catch (e) { note(`Couldn't turn alerts on: ${e.message}`); }
-};
+}
+$("#push-on").onclick = () => enablePush($("#push-on"), "Alerts are on ✓ (a test alert was sent)");
 if (store.get("pushOn", false)) $("#push-on").textContent = "Alerts are on ✓ (tap to re-check)";
 
 
@@ -1222,6 +1344,8 @@ $("#q")?.addEventListener("paste", async (e) => {
 // opened from Android "Share to SAARTHI"
 const sharedId = new URLSearchParams(location.search).get("kavach");
 if (sharedId) { window.history.replaceState(null, "", "/"); setTimeout(() => runKavach({ share_id: sharedId }), 900); }
+const careToken = new URLSearchParams(location.search).get("care");
+if (careToken) { window.history.replaceState(null, "", "/"); setTimeout(() => { if (me?.role === "family") careAsk(careToken); }, 2600); }
 const gParam = new URLSearchParams(location.search).get("google");
 if (gParam) {
   const why = new URLSearchParams(location.search).get("why");
@@ -1241,6 +1365,7 @@ checkBrain().then(async (on) => {
   const n = new Date(new Date().toLocaleString("en-US", { timeZone: TZ })).getHours();
   const hello = (n < 12 ? "Good morning" : n < 17 ? "Good afternoon" : "Good evening") + (me ? `, ${esc(me.name)}` : "");
   if (on && !me && brain.locked && !sharedId) { unlockCard(null); }
+  else if (me?.role === "family") { /* Ghar shows its own greeting */ }
   else say("sa", on ? (TOUCH ? `${hello}. SAARTHI online. Tap the mic to talk or type below. Got a suspicious message? Tap <b>Kavach</b> below, or share it to SAARTHI from any app.`
       : `${hello}. SAARTHI online. Tap <b>Space</b> or the mic to talk, type below, or press <b>Ctrl+K</b> for commands.`)
     : `${hello}. My brain is offline, so I'm running local skills only: notes, open and search. Start the server to bring me fully online.`);

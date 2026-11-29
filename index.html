@@ -8,7 +8,7 @@
 <link rel="icon" href="assets/mark.svg" type="image/svg+xml">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="assets/saarthi.css?v=060">
+<link rel="stylesheet" href="assets/saarthi.css?v=070">
 <link rel="manifest" href="/manifest.webmanifest">
 <meta name="theme-color" content="#03060C">
 <link rel="apple-touch-icon" href="/assets/icon-192.png">
@@ -24,7 +24,7 @@
 
 <div class="app" id="app">
   <header class="bar">
-    <div class="brand"><svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><use href="#wheel"/></svg><span>SAARTHI</span><small>Personal assistant · v0.6</small></div>
+    <div class="brand"><svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><use href="#wheel"/></svg><span>SAARTHI</span><small>Personal assistant · v0.7</small></div>
     <div class="bar-mid">
       <span class="chip" id="chip-net"><i></i><b>Network</b><em>—</em></span>
       <span class="chip" id="chip-mic"><i></i><b>Mic</b><em>Off</em></span>
@@ -62,6 +62,23 @@
         <div class="state-sub" id="state-sub">Tap the mic or Space, then speak</div>
       </div>
     </div>
+    <section class="ghar" id="ghar" hidden>
+      <div class="ghar-top"><h1 id="g-hello"></h1>
+        <div class="ghar-lang" role="radiogroup" aria-label="Language">
+          <button role="radio" data-gl="or-IN" lang="or">ଓଡ଼ିଆ</button><button role="radio" data-gl="hi-IN" lang="hi">हिन्दी</button><button role="radio" data-gl="hinglish">Hinglish</button><button role="radio" data-gl="en-IN">English</button>
+        </div></div>
+      <div class="ghar-consent" id="g-consent" hidden><h2 id="g-c-title"></h2><p id="g-c-body"></p>
+        <div class="row"><button class="btn go big" id="g-agree" type="button"></button><button class="btn big" id="g-decline" type="button"></button></div></div>
+      <div class="ghar-ask" id="g-ask" hidden></div>
+      <div class="tiles">
+        <button class="tile t-scam" id="g-scam" type="button"><b></b><span></span></button>
+        <a class="tile t-call" id="g-call" href="#"><b></b><span></span></a>
+        <button class="tile t-took" id="g-took" type="button"><b></b><span></span></button>
+        <button class="tile t-unwell" id="g-unwell" type="button"><b></b><span></span></button>
+      </div>
+      <div class="ghar-meds"><h2 id="g-meds-h"></h2><ol id="g-meds"></ol></div>
+      <button class="btn btn-wide big" id="g-push" type="button"></button>
+    </section>
     <div class="convo" id="convo" aria-live="polite" aria-label="Conversation"></div>
     <form class="ask" id="ask">
       <button type="button" class="mic" id="mic" aria-label="Talk to SAARTHI" aria-pressed="false">
@@ -95,13 +112,18 @@
       <h2>Family &amp; alerts <span id="alert-count">no new alerts</span></h2>
       <ol class="alerts" id="alerts"></ol>
       <button class="btn btn-wide" id="push-on" type="button">Get Kavach alerts on this device</button>
-      <h3 class="sub">Family logins</h3>
-      <ul class="memory" id="family"></ul>
+      <h3 class="sub">Family</h3>
+      <div id="family"></div>
       <form class="fam-add" id="fam-add">
         <label class="sr" for="fam-name">Name</label><input id="fam-name" placeholder="Name, e.g. Maa" maxlength="40" autocomplete="off" required>
         <label class="sr" for="fam-pin">PIN</label><input id="fam-pin" placeholder="PIN (4-8 digits)" inputmode="numeric" pattern="\d{4,8}" maxlength="8" autocomplete="off" required>
+        <label class="sr" for="fam-lang">Language</label><select id="fam-lang"><option value="or-IN">ଓଡ଼ିଆ Odia</option><option value="hi-IN">हिन्दी Hindi</option><option value="hinglish">Hinglish</option><option value="en-IN">English</option></select>
         <button class="btn go">Add</button>
       </form>
+      <h3 class="sub">Your number (for their Call button)</h3>
+      <form class="fam-add" id="phone-form"><label class="sr" for="own-phone">Your phone</label><input id="own-phone" placeholder="+91 98xxxxxxxx" inputmode="tel" autocomplete="tel"><button class="btn">Save</button></form>
+      <h3 class="sub">Reminder clock</h3>
+      <div id="clock-box"></div>
       <p class="hint">They open SAARTHI on their phone and log in as Family with this name and PIN. You get an alert here when Kavach flags a message they check.</p>
     </section>
     <section class="panel panel-quick">
@@ -158,6 +180,6 @@
     <g stroke="currentColor" stroke-width="1.2"><path d="M16 3v26M3 16h26M6.8 6.8l18.4 18.4M25.2 6.8 6.8 25.2"/></g>
   </symbol>
 </defs></svg>
-<script src="assets/saarthi.js?v=060"></script>
+<script src="assets/saarthi.js?v=070"></script>
 </body>
 </html>

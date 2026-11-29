@@ -292,3 +292,57 @@ body[data-state="error"] .state{color:var(--err)}
 .wz-body a.btn{line-height:34px;color:var(--ink)} .wz-body a.btn.go{color:#1A1000}
 .linkish{background:none;border:none;padding:0;color:var(--cyan);text-decoration:underline;font-size:inherit}
 .wz-body label{display:block;margin-top:10px;color:var(--ink);font-size:14px}
+
+/* v0.7: SAARTHI Ghar, the family mode: big, calm, one-tap */
+body.ghar .col-left,body.ghar .col-right,body.ghar .bar-mid,body.ghar .kbd-btn{display:none!important}
+body.ghar .app{grid-template-columns:minmax(0,1fr);max-width:800px;margin:0 auto}
+body.ghar .center{grid-template-rows:auto auto minmax(0,1fr) auto;grid-template-columns:minmax(0,1fr)}
+body.ghar .core-wrap{height:240px}
+body.ghar{font-size:18px}
+body.ghar .msg{font-size:18px}
+body.ghar .mic{width:72px;height:72px}
+body.ghar .ask{min-height:84px}
+body.ghar .ask input{font-size:19px}
+.ghar{display:grid;gap:14px}
+.ghar-top{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.ghar h1{margin:0;font:600 26px var(--ui);letter-spacing:.02em}
+.ghar h2{margin:0 0 8px;font:600 19px var(--ui)}
+.ghar-lang{display:flex;border:1px solid var(--cyan-line-2)}
+.ghar-lang button{background:var(--deck);border:none;color:var(--ink-2);padding:6px 10px;font-size:14px}
+.ghar-lang button[aria-checked="true"]{background:var(--cyan-wash);color:var(--ink);box-shadow:inset 0 -2px 0 var(--cyan)}
+.tiles{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.tile{display:flex;flex-direction:column;justify-content:flex-end;gap:4px;min-height:118px;padding:16px;text-align:left;text-decoration:none;color:var(--ink);background:linear-gradient(160deg,var(--panel-2),var(--panel));border:1px solid var(--cyan-line-2);position:relative;overflow:hidden}
+.tile::before{content:"";position:absolute;inset:auto -30% -60% auto;width:150px;height:150px;border-radius:50%;background:radial-gradient(circle,var(--tc,rgba(92,225,255,.25)),transparent 70%)}
+.tile b{font:600 21px/1.2 var(--ui)}
+.tile span{font-size:14px;color:var(--ink-2)}
+.tile:active{transform:scale(.98)}
+.t-scam{--tc:rgba(255,107,122,.35);border-color:rgba(255,107,122,.5)}
+.t-call{--tc:rgba(91,227,168,.3);border-color:rgba(91,227,168,.5)}
+.t-took{--tc:rgba(255,181,71,.35);border-color:var(--saffron-line)}
+.t-unwell{--tc:rgba(92,225,255,.3)}
+.ghar-meds ol{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.ghar-meds li{display:flex;justify-content:space-between;gap:10px;padding:12px 14px;background:var(--deck);border-left:4px solid var(--cyan-line-2);font-size:18px}
+.ghar-meds li.taken{border-left-color:var(--ok)} .ghar-meds li.missed{border-left-color:var(--err)} .ghar-meds li.sent{border-left-color:var(--saffron)}
+.ghar-meds li em{font-style:normal;color:var(--ink-2);font-size:15px}
+.ghar-consent,.ghar-ask{padding:18px;border:1px solid var(--saffron-line);background:var(--saffron-wash)}
+.ghar-consent p{margin:0 0 14px;line-height:1.6}
+.ghar-ask b{display:block;font-size:22px;margin-bottom:12px}
+.btn.big{height:52px;font-size:18px;padding:0 22px}
+.ghar .row{display:flex;gap:10px;flex-wrap:wrap}
+@media (max-width:420px){.tile{min-height:104px}.tile b{font-size:19px}}
+/* owner: family care rows */
+.fam{background:var(--deck);padding:10px;margin-bottom:8px;border-left:3px solid var(--cyan-line-2)}
+.fam-h{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+.fam-h b{font-weight:600}
+.fam-h small{font:400 11.5px var(--mono);color:var(--ink-3)}
+.fam .meds{list-style:none;margin:6px 0;padding:0;font-size:13px}
+.fam .meds li{display:flex;justify-content:space-between;gap:6px;padding:3px 0;color:var(--ink-2)}
+.fam .meds li .st-taken{color:var(--ok)} .fam .meds li .st-missed{color:var(--err)} .fam .meds li .st-sent{color:var(--saffron)}
+.fam .med-add{display:flex;gap:6px;margin-top:6px}
+.fam .med-add input{min-width:0;flex:1;height:30px;padding:0 8px;background:var(--void);border:1px solid var(--cyan-line-2);color:var(--ink);font:inherit;font-size:13px}
+.fam .med-add input[type=time]{flex:0 0 96px}
+.fam button.x{background:none;border:none;color:var(--ink-3);font-size:12px}
+.fam-add select{height:36px;background:var(--deck);border:1px solid var(--cyan-line-2);color:var(--ink);font:inherit;font-size:13px;flex:1 1 120px}
+.clock-ok{color:var(--ok)} .clock-off{color:var(--saffron)}
+#clock-box ol{padding-left:18px;margin:6px 0;font-size:13px;color:var(--ink-2)}
+.ghar-lang{flex-wrap:wrap}.tiles>*{min-width:0}

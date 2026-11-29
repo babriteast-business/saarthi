@@ -50,6 +50,13 @@ SCHEMA = [
     """CREATE TABLE IF NOT EXISTS life (
         id {pk}, user_id BIGINT NOT NULL, msg_id TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL,
         amount TEXT, due TEXT, who TEXT, status TEXT NOT NULL DEFAULT 'open', created BIGINT NOT NULL)""",
+    # SAARTHI Ghar: medicine times and whether each dose was taken (yes/no only)
+    """CREATE TABLE IF NOT EXISTS care_meds (
+        id {pk}, user_id BIGINT NOT NULL, label TEXT NOT NULL, at TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1,
+        created BIGINT NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS care_log (
+        id {pk}, user_id BIGINT NOT NULL, med_id BIGINT NOT NULL, day TEXT NOT NULL, status TEXT NOT NULL,
+        token TEXT NOT NULL, sent_at BIGINT NOT NULL, nudged INTEGER NOT NULL DEFAULT 0, answered_at BIGINT)""",
     """CREATE TABLE IF NOT EXISTS life_seen (msg_id TEXT PRIMARY KEY, user_id BIGINT NOT NULL, created BIGINT NOT NULL)""",
 ]
 
@@ -248,6 +255,10 @@ def push_targets(role: str = "owner") -> list[dict]:
     return q("SELECT p.endpoint, p.sub FROM push p JOIN users u ON u.id = p.user_id WHERE u.role = ?", (role,))
 
 
+def push_for_user(uid: int) -> list[dict]:
+    return q("SELECT endpoint, sub FROM push WHERE user_id = ?", (uid,))
+
+
 def drop_push(endpoint: str) -> None:
     q("DELETE FROM push WHERE endpoint = ?", (endpoint,), fetch=False)
 
@@ -300,3 +311,71 @@ def set_life(uid: int, lid: int, status: str) -> None:
 
 def get_life(uid: int, lid: int) -> dict | None:
     return q("SELECT * FROM life WHERE id = ? AND user_id = ?", (lid, uid), one=True)
+
+
+# ------------------------------------------------------------------ SAARTHI Ghar: per-person settings and care
+
+def uset(uid: int, key: str, value: str | None) -> None:
+    k = f"u{uid}:{key}"
+    if value is None:
+        q("DELETE FROM settings WHERE k = ?", (k,), fetch=False)
+    else:
+        set_setting(k, value)
+
+
+def uget(uid: int, key: str) -> str | None:
+    return setting(f"u{uid}:{key}")
+
+
+def meds(uid: int | None = None) -> list[dict]:
+    if uid is None:
+        return q("SELECT m.id, m.user_id, m.label, m.at, u.name FROM care_meds m JOIN users u ON u.id = m.user_id WHERE m.active = 1 ORDER BY m.at")
+    return q("SELECT id, user_id, label, at FROM care_meds WHERE user_id = ? AND active = 1 ORDER BY at", (uid,))
+
+
+def add_med(uid: int, label: str, at: str) -> None:
+    q("INSERT INTO care_meds (user_id, label, at, created) VALUES (?, ?, ?, ?)", (uid, label[:60], at, now()), fetch=False)
+
+
+def remove_med(mid: int) -> None:
+    q("UPDATE care_meds SET active = 0 WHERE id = ?", (mid,), fetch=False)
+
+
+def dose(med_id: int, day: str) -> dict | None:
+    return q("SELECT * FROM care_log WHERE med_id = ? AND day = ?", (med_id, day), one=True)
+
+
+def new_dose(uid: int, med_id: int, day: str, token: str, status: str = "sent") -> None:
+    q("INSERT INTO care_log (user_id, med_id, day, status, token, sent_at) VALUES (?, ?, ?, ?, ?, ?)",
+      (uid, med_id, day, status, token, now()), fetch=False)
+
+
+def open_doses() -> list[dict]:
+    return q("""SELECT l.*, m.label, u.name FROM care_log l JOIN care_meds m ON m.id = l.med_id JOIN users u ON u.id = l.user_id
+                WHERE l.status = 'sent'""")
+
+
+def set_dose(lid: int, status: str, nudged: int | None = None, sent_at: int | None = None) -> None:
+    q("UPDATE care_log SET status = ?, answered_at = ? WHERE id = ?", (status, now() if status != "sent" else None, lid), fetch=False)
+    if nudged is not None:
+        q("UPDATE care_log SET nudged = ? WHERE id = ?", (nudged, lid), fetch=False)
+    if sent_at is not None:
+        q("UPDATE care_log SET sent_at = ? WHERE id = ?", (sent_at, lid), fetch=False)
+
+
+def dose_by_token(token: str) -> dict | None:
+    return q("SELECT l.*, m.label FROM care_log l JOIN care_meds m ON m.id = l.med_id WHERE l.token = ?", (token,), one=True)
+
+
+def last_doses(med_id: int, n: int = 2) -> list[dict]:
+    return q("SELECT status, day FROM care_log WHERE med_id = ? ORDER BY day DESC, id DESC LIMIT ?", (med_id, n))
+
+
+def care_log(uid: int | None, since_day: str) -> list[dict]:
+    sql = """SELECT l.id, l.user_id, u.name, m.label, m.at, l.day, l.status FROM care_log l JOIN care_meds m ON m.id = l.med_id
+             JOIN users u ON u.id = l.user_id WHERE l.day >= ?"""
+    args: tuple = (since_day,)
+    if uid is not None:
+        sql += " AND l.user_id = ?"
+        args += (uid,)
+    return q(sql + " ORDER BY l.day, m.at", args)
