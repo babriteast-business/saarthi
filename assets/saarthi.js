@@ -203,8 +203,20 @@ async function system() {
   rows.push(["Language", navigator.language]);
   $("#sys").innerHTML = rows.map(([k, v, m]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>${m != null ? `<div class="meter"><i style="width:${Math.round(m * 100)}%"></i></div>` : ""}`).join("");
 }
+let realAgenda = null; // today's events from Google Calendar, once connected
 function agenda() {
   const now = new Date(new Date().toLocaleString("en-US", { timeZone: TZ }));
+  if (realAgenda) {
+    const today = now.toLocaleDateString("en-CA");
+    const ev = realAgenda.filter((e) => (e.start || "").slice(0, 10) === today);
+    const mins = now.getHours() * 60 + now.getMinutes();
+    const items2 = ev.map((e) => [e.all_day ? "All day" : e.start.slice(11, 16), e.title]);
+    const next2 = items2.findIndex(([t]) => t === "All day" || (+t.slice(0, 2) * 60 + +t.slice(3)) >= mins);
+    $("#today-label").textContent = now.toLocaleDateString("en-IN", { weekday: "long" });
+    $("#agenda").innerHTML = items2.length ? items2.map(([t, txt], i) => `<li class="${i < next2 || next2 === -1 ? "past" : i === next2 ? "now" : ""}"><time>${t}</time><span>${esc(txt)}</span></li>`).join("") : `<li><time>—</time><span>Nothing on your calendar today</span></li>`;
+    $("#agenda-hint").textContent = "From your Google Calendar.";
+    return;
+  }
   const items = [["07:30", "Morning run"], ["10:00", "Gravrel standup"], ["13:00", "Lunch"], ["15:30", "Interview practice: RAG"], ["19:00", "Read: LoRA & QLoRA"], ["22:30", "Plan tomorrow"]];
   const mins = now.getHours() * 60 + now.getMinutes();
   let next = items.findIndex(([t]) => { const [h, m] = t.split(":").map(Number); return h * 60 + m >= mins; });
@@ -415,7 +427,7 @@ async function loadMe(fresh = false) {
         if (fresh || !$("#convo .msg.you")) showPast();
       }
     } catch { /* ignore */ }
-    if (me.role === "owner") { loadFamily(); loadAlerts(); }
+    if (me.role === "owner") { loadFamily(); loadAlerts(); loadLife(); }
   } else memory();
   return me;
 }
@@ -437,7 +449,7 @@ async function logout(switchUser = false) {
   ["session", "key"].forEach((k) => store.set(k, ""));
   store.set("notes", []); store.set("history", []); history = [];
   me = null; userChip(); memory();
-  $("#panel-family").hidden = true; $("#convo").innerHTML = "";
+  $("#panel-family").hidden = true; $("#panel-life").hidden = true; realAgenda = null; agenda(); $("#convo").innerHTML = "";
   log("Logged out on this device", "local");
   await checkBrain();
   if (brain.locked || switchUser) unlockCard(null);
@@ -526,6 +538,184 @@ $("#push-on").onclick = async () => {
 };
 if (store.get("pushOn", false)) $("#push-on").textContent = "Alerts are on ✓ (tap to re-check)";
 
+
+// ---------------- KAAGAZ + VACHAN: bills, renewals and promises from Gmail; real calendar; morning brief ----------------
+const LIFE = { status: null, items: [], busy: false };
+function daysTo(d) { const t = new Date(new Date().toLocaleString("en-US", { timeZone: TZ })); t.setHours(0, 0, 0, 0); return Math.round((new Date(d + "T00:00:00") - t) / 86400000); }
+function whenTxt(d) { if (!d) return "no date"; const n = daysTo(d); return n < 0 ? `overdue ${-n}d` : n === 0 ? "today" : n === 1 ? "tomorrow" : `in ${n} days · ${new Date(d + "T00:00:00").toLocaleDateString("en-IN", { day: "numeric", month: "short" })}`; }
+async function loadLife() {
+  const panel = $("#panel-life");
+  if (me?.role !== "owner" || !synced()) { panel.hidden = true; return; }
+  panel.hidden = false;
+  const r = await api("/api/google/status").catch(() => null);
+  if (!r?.ok) return;
+  LIFE.status = await r.json();
+  $("#life-off").hidden = LIFE.status.connected; $("#life-on").hidden = !LIFE.status.connected;
+  if (!LIFE.status.connected) { $("#life-count").textContent = "not connected"; return; }
+  $("#g-who").innerHTML = `Reading ${esc(LIFE.status.email || "your Gmail")} (read-only). <button class="linkish" id="g-off" type="button">Disconnect</button>`;
+  $("#g-off").onclick = disconnectGoogle;
+  const l = await api("/api/life").catch(() => null);
+  if (l?.ok) { const j = await l.json(); LIFE.items = j.items; LIFE.status.scanned = j.scanned; renderLife(); }
+  loadCalendar();
+  if (Date.now() / 1000 - (LIFE.status.scanned || 0) > 6 * 3600) scanLife(true);
+}
+function renderLife() {
+  const bills = LIFE.items.filter((i) => i.kind === "bill" || i.kind === "renewal");
+  const proms = LIFE.items.filter((i) => i.kind.startsWith("promise"));
+  const soon = LIFE.items.filter((i) => i.due && daysTo(i.due) <= 3).length;
+  $("#life-count").textContent = `${LIFE.items.length} open${soon ? ` · ${soon} due soon` : ""}`;
+  $("#life-when").textContent = LIFE.status?.scanned ? `scanned ${new Date(LIFE.status.scanned * 1000).toLocaleString("en-IN", { timeZone: TZ, hour: "2-digit", minute: "2-digit", day: "numeric", month: "short", hour12: false })}` : "not scanned yet";
+  const row = (i) => {
+    const n = i.due ? daysTo(i.due) : 99, cls = n < 0 ? "late" : n <= 3 ? "soon" : "";
+    const label = { bill: "Bill", renewal: "Renewal", promise_mine: "You promised", promise_theirs: "They promised" }[i.kind];
+    return `<li class="${cls}"><b>${esc(i.title)}${i.amount ? ` · ${esc(i.amount)}` : ""}</b><span class="meta">${label}${i.who ? ` · ${esc(i.who)}` : ""} · ${whenTxt(i.due)}</span>
+      <div class="acts">${i.due && n >= 0 ? `<button class="cal" data-cal="${i.id}">Add to calendar</button>` : ""}<button data-done="${i.id}">${i.kind.startsWith("promise") ? "Done" : "Paid / done"}</button><button data-hide="${i.id}">Not relevant</button></div></li>`;
+  };
+  $("#life-bills").innerHTML = bills.length ? bills.map(row).join("") : `<li class="empty">No bills or renewals found yet.</li>`;
+  $("#life-promises").innerHTML = proms.length ? proms.map(row).join("") : `<li class="empty">No open promises.</li>`;
+}
+async function scanLife(quiet = false) {
+  if (LIFE.busy) return;
+  if (!LIFE.status?.connected) { if (!quiet) openWizard(); return; }
+  LIFE.busy = true; $("#life-scan").textContent = "Reading your Gmail…"; $("#life-scan").disabled = true;
+  if (!quiet) setState("thinking", "Reading your Gmail for bills and promises");
+  try {
+    const r = await api("/api/life/scan", { method: "POST" });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.detail || `HTTP ${r.status}`);
+    LIFE.items = j.items; LIFE.status.scanned = Math.floor(Date.now() / 1000); renderLife();
+    log(`Scanned ${j.emails} emails`, "read", j.added ? `${j.added} new item${j.added === 1 ? "" : "s"}` : "nothing new");
+    if (!quiet) { say("sa", j.added ? `Read ${j.new_emails} new emails and found <b>${j.added}</b> new item${j.added === 1 ? "" : "s"}. They're in Kaagaz &amp; Vachan.` : `Read ${j.new_emails} new emails. Nothing new to track.`); setState("idle"); }
+  } catch (e) {
+    if (!quiet) { say("sa", `<p class="err">${esc(e.message)}</p>`); setState("idle"); }
+    log("Gmail scan failed", "local", e.message);
+  } finally { LIFE.busy = false; $("#life-scan").textContent = "Scan Gmail"; $("#life-scan").disabled = false; }
+}
+$("#life-scan").onclick = () => scanLife();
+$("#g-wizard").onclick = () => openWizard();
+$("#panel-life").addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-cal],[data-done],[data-hide]"); if (!b) return;
+  if (b.dataset.cal) {
+    b.disabled = true; b.textContent = "Adding…";
+    const r = await api(`/api/life/${b.dataset.cal}/calendar`, { method: "POST" }).catch(() => null);
+    const j = r ? await r.json().catch(() => ({})) : {};
+    b.textContent = r?.ok ? "On your calendar ✓" : "Couldn't add"; if (!r?.ok) b.title = j.detail || "";
+    if (r?.ok) { log("Added to Google Calendar", "write", b.closest("li").querySelector("b").textContent); loadCalendar(); }
+    return;
+  }
+  const id = b.dataset.done || b.dataset.hide;
+  const r = await api(`/api/life/${id}`, { method: "POST", body: JSON.stringify({ status: b.dataset.done ? "done" : "dismissed" }) }).catch(() => null);
+  if (r?.ok) { LIFE.items = (await r.json()).items; renderLife(); }
+});
+async function loadCalendar() {
+  const r = await api("/api/calendar").catch(() => null);
+  if (!r?.ok) return;
+  const j = await r.json();
+  if (j.connected) { realAgenda = j.events; agenda(); }
+}
+async function disconnectGoogle(e) {
+  const b = e.target;
+  if (b.dataset.confirm !== "1") { b.dataset.confirm = "1"; b.textContent = "Tap again to disconnect"; return; }
+  await api("/api/google/disconnect", { method: "POST" }).catch(() => null);
+  realAgenda = null; agenda(); log("Disconnected Google", "local"); loadLife();
+}
+
+async function runBrief() {
+  setState("thinking", "Putting your brief together");
+  const box = say("sa", `<span class="muted">Checking your calendar, Gmail items, family alerts and the weather…</span>`);
+  box.classList.add("brief-card"); box.querySelector(".who").textContent = "SAARTHI · Brief";
+  try {
+    const r = await api("/api/brief", { method: "POST", body: JSON.stringify({ lang }) });
+    if (r.status === 401) { box.remove(); unlockCard(null, runBrief); return; }
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.detail || `HTTP ${r.status}`);
+    const f = j.facts || {}, chips = [];
+    if (f.calendar) chips.push(`${f.calendar.length} event${f.calendar.length === 1 ? "" : "s"} today`);
+    if (f.bills_due?.length) chips.push(`${f.bills_due.length} due this week`);
+    if (f.promises_mine?.length) chips.push(`${f.promises_mine.length} promise${f.promises_mine.length === 1 ? "" : "s"} due`);
+    if (f.family_alerts?.length) chips.push(`${f.family_alerts.length} family alert${f.family_alerts.length === 1 ? "" : "s"}`);
+    if (me?.role === "owner" && f.google === false) chips.push("Google not connected");
+    box.querySelector(".muted")?.remove();
+    box.insertAdjacentHTML("beforeend", `<div class="body">${fmt(j.text)}</div>${chips.length ? `<div class="facts">${chips.map((c) => `<span>${esc(c)}</span>`).join("")}</div>` : ""}`);
+    remember("assistant", j.text);
+    for (const part of j.text.split(/(?<=[.!?।])\s+/)) speakPart(part);
+    if (!speech.queue) setState("idle");
+    log("Morning brief", "read", chips.join(" · "));
+  } catch (e) {
+    box.querySelector(".muted")?.remove();
+    box.insertAdjacentHTML("beforeend", `<p class="err">${esc(e.message)}</p>`); setState("idle");
+  }
+}
+
+// ---------------- the Connect Google wizard: 5 guided steps, done once ----------------
+const WZ = { step: 0 };
+const redirectUri = () => `${location.origin}/oauth/google/callback`;
+const copyBox = (txt) => `<div class="wz-copy"><code>${esc(txt)}</code><button class="btn" type="button" data-copy="${esc(txt)}">Copy</button></div>`;
+const extLink = (href, label, go = false) => `<a class="btn${go ? " go" : ""}" href="${href}" target="_blank" rel="noopener">${label} ↗</a>`;
+const WZ_STEPS = [
+  { title: "Before we start", body: () => `<p>SAARTHI will read your Gmail to find <b>bills, renewals and promises</b>, and show your <b>calendar</b>. It never sends, deletes or changes an email. It adds a calendar event only when you press <b>Add to calendar</b>. It keeps one line per item (title, amount, date), never the email itself.</p>
+      <ol><li>Make the SAARTHI repo <b>private</b> first: Settings → General → Danger Zone → Change visibility → Private.</li><li>Use the Google account whose Gmail SAARTHI should read, in this browser.</li></ol>
+      ${extLink("https://github.com/babriteast-business/saarthi/settings", "Open repo settings")}` },
+  { title: "Create a Google Cloud project", body: () => `<ol><li>Open the link and sign in with <b>your Gmail account</b>.</li><li>Project name: <b>SAARTHI</b> → <b>Create</b>.</li><li>Wait for the bell icon to say it's ready, then make sure <b>SAARTHI</b> is the project shown at the top.</li></ol>
+      ${extLink("https://console.cloud.google.com/projectcreate", "Create the project", true)}<p class="hint">Free. No card needed for this.</p>` },
+  { title: "Turn on Gmail and Calendar", body: () => `<p>In the SAARTHI project, open each link and press <b>Enable</b>.</p>
+      ${extLink("https://console.cloud.google.com/apis/library/gmail.googleapis.com", "Gmail API")} ${extLink("https://console.cloud.google.com/apis/library/calendar-json.googleapis.com", "Google Calendar API")}` },
+  { title: "Create SAARTHI's private Google key", body: () => `<ol><li>Open <b>Personal mode</b> setup. Personal mode means only <b>your</b> Google account can ever connect: no "unverified app" warning and no weekly logout.</li>
+      <li>App name: <b>SAARTHI</b>. Application type: <b>Web application</b>.</li><li>Under <b>Authorized redirect URIs</b>, add exactly:</li></ol>${copyBox(redirectUri())}
+      <ol start="4"><li>Create, then copy the <b>Client ID</b> and <b>Client secret</b> into the boxes below.</li></ol>
+      ${extLink("https://console.cloud.google.com/auth/overview/personal", "Open Personal mode setup", true)}
+      <label>Client ID<input id="wz-id" placeholder="…apps.googleusercontent.com" autocomplete="off" spellcheck="false"></label>
+      <label>Client secret<input id="wz-secret" type="password" placeholder="GOCSPX-…" autocomplete="off"></label>
+      <p id="wz-msg" class="hint">Stored encrypted in SAARTHI's database. Never shown again.</p>`,
+    next: async () => {
+      const id = $("#wz-id").value.trim(), secret = $("#wz-secret").value.trim();
+      if (!id && LIFE.status?.configured) return true;
+      const r = await api("/api/google/config", { method: "POST", body: JSON.stringify({ client_id: id, client_secret: secret }) }).catch(() => null);
+      if (r?.ok) { LIFE.status = { ...(LIFE.status || {}), ...(await r.json()) }; return true; }
+      $("#wz-msg").className = "err"; $("#wz-msg").textContent = "That doesn't look right. The Client ID ends with .apps.googleusercontent.com.";
+      return false;
+    } },
+  { title: "Connect", body: () => `<p>Press <b>Connect with Google</b>, choose the same Google account, and allow access. You'll come straight back here and SAARTHI will read your recent email for the first time.</p>
+      <p class="hint">If Google says "redirect_uri_mismatch", go back one step and check the redirect address was pasted exactly.</p><p id="wz-msg"></p>`,
+    nextLabel: "Connect with Google",
+    next: async () => {
+      const r = await api("/api/google/start", { method: "POST", body: JSON.stringify({ origin: location.origin }) }).catch(() => null);
+      const j = r ? await r.json().catch(() => ({})) : {};
+      if (r?.ok && j.url) { location.href = j.url; return false; }
+      $("#wz-msg").className = "err"; $("#wz-msg").textContent = j.detail || "Couldn't start. Check step 4.";
+      return false;
+    } },
+];
+function wzRender() {
+  const st = WZ_STEPS[WZ.step];
+  $("#wz-n").textContent = WZ.step + 1;
+  $("#wz-rail").innerHTML = WZ_STEPS.map((_, i) => `<li class="${i < WZ.step ? "done" : i === WZ.step ? "on" : ""}"></li>`).join("");
+  $("#wz-title").textContent = st.title;
+  $("#wz-body").innerHTML = st.body();
+  $("#wz-back").style.visibility = WZ.step ? "visible" : "hidden";
+  $("#wz-next").textContent = st.nextLabel || "Done, next";
+}
+function openWizard(step) {
+  if (me?.role !== "owner") { say("sa", `Only ${esc(OWNER_NAME)} can connect Google.`); return; }
+  WZ.step = step ?? (LIFE.status?.configured ? 4 : 0);
+  $("#wizard").hidden = false; wzRender();
+}
+const closeWizard = () => { $("#wizard").hidden = true; };
+$("#wz-x").onclick = closeWizard;
+$("#wizard").addEventListener("click", (e) => {
+  if (e.target === $("#wizard")) closeWizard();
+  const c = e.target.closest("[data-copy]");
+  if (c) { navigator.clipboard?.writeText(c.dataset.copy); c.textContent = "Copied ✓"; }
+});
+$("#wz-back").onclick = () => { WZ.step = Math.max(0, WZ.step - 1); wzRender(); };
+$("#wz-next").onclick = async () => {
+  const st = WZ_STEPS[WZ.step], b = $("#wz-next");
+  b.disabled = true;
+  const ok = st.next ? await st.next() : true;
+  b.disabled = false;
+  if (ok && WZ.step < WZ_STEPS.length - 1) { WZ.step++; wzRender(); }
+};
+
 const TOOL_LABEL = { weather: "Checking the weather", news: "Reading the headlines", wiki: "Looking it up on Wikipedia", web: "Searching the web" };
 
 // ---------------- local skills: instant, private, and the fallback when the brain is offline ----------------
@@ -540,6 +730,7 @@ function openSite(name) {
   return SITES[name] || (/^(https?:\/\/)?[\w-]+(\.[\w-]+)+(\/\S*)?$/.test(name) ? (name.startsWith("http") ? name : "https://" + name) : null);
 }
 const COMMAND_SKILLS = [ // exact commands: handled on the device even when the brain is online
+  { re: /^(brief me|morning brief|my brief|daily brief|aaj ka brief|good morning saarthi|what'?s (on )?today)[.!?]?$/i, run: () => { runBrief(); return { silent: true }; } },
   { re: /^(kavach|scam check|check (this|a message)|is this (a )?scam\??)[:\s-]*([\s\S]*)$/i, run: (m) => { m[4].trim() ? runKavach({ text: m[4] }) : kavachCard(); return { silent: true }; } },
   { re: /^(remember|note|yaad rakh(o|na)?)\s+(that\s+)?(.+)/i, run: (m) => { saveNote(m[4]); return { text: `Noted. I'll remember that ${esc(m[4])}.`, steps: [synced() ? "Saved to your memory (all your devices)" : "Saved a note in this browser"], kind: "local", what: "Saved a note", detail: m[4] }; } },
   { re: /^(what do you remember|show (me )?my notes|my notes)\??$/i, run: () => { const n = store.get("notes", []); return { text: n.length ? `You asked me to remember: ${n.map((x) => esc(x.text)).join("; ")}.` : "You haven't asked me to remember anything yet.", steps: [synced() ? "Read your synced notes" : "Read notes stored in this browser"], kind: "local", what: "Read notes" }; } },
@@ -772,7 +963,7 @@ function unlockCard(question, after) {
       if (r?.status === 503) err.textContent = "Family logins need the memory database. Ask Babrit to check it.";
       return;
     }
-    f.remove(); box.insertAdjacentHTML("beforeend", `<p>Logged in.</p>`); chip("ok", "Online");
+    f.remove(); box.insertAdjacentHTML("beforeend", `<p>Logged in.</p>`); chip("ok", "Online"); setState("idle");
     await loadMe(true);
     log(`Logged in as ${me?.name || OWNER_NAME}`, "local");
     if (after) { after(); return; }
@@ -940,7 +1131,9 @@ addEventListener("keyup", (e) => { if (e.code === "Space" && pressedAt && Date.n
 const COMMANDS = [
   { name: "Ask: what time is it", key: "T", run: () => ask("What time is it?") },
   { name: "Ask: today's date", key: "D", run: () => ask("What is today's date?") },
-  { name: "Ask: brief me", key: "B", run: () => ask("Brief me: today's date, the weather in Bhubaneswar and the top Indian headline.") },
+  { name: "Morning brief", key: "B", run: () => runBrief() },
+  { name: "Connect Google (Gmail + Calendar)", key: "", run: () => openWizard() },
+  { name: "Scan Gmail for bills and promises", key: "", run: () => scanLife() },
   { name: "System status", key: "S", run: () => ask("How are your systems? Give me a one-line status.") },
   { name: "Show my notes", key: "N", run: () => ask("what do you remember") },
   { name: "Open GitHub", key: "G", run: () => ask("open github") },
@@ -1029,6 +1222,15 @@ $("#q")?.addEventListener("paste", async (e) => {
 // opened from Android "Share to SAARTHI"
 const sharedId = new URLSearchParams(location.search).get("kavach");
 if (sharedId) { window.history.replaceState(null, "", "/"); setTimeout(() => runKavach({ share_id: sharedId }), 900); }
+const gParam = new URLSearchParams(location.search).get("google");
+if (gParam) {
+  const why = new URLSearchParams(location.search).get("why");
+  window.history.replaceState(null, "", "/");
+  setTimeout(async () => {
+    if (gParam === "connected") { say("sa", "<b>Google connected.</b> Reading your recent email for bills, renewals and promises now…"); await loadLife(); scanLife(); }
+    else say("sa", `<p class="err">Google didn't connect${why ? `: ${esc(why)}` : ""}.</p> Open <b>Connect Google</b> and check step 4.`);
+  }, 2200);
+}
 if (new URLSearchParams(location.search).has("alerts")) { window.history.replaceState(null, "", "/"); setTimeout(() => $("#panel-family").scrollIntoView({ behavior: "smooth" }), 1500); }
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
 setLang(lang);

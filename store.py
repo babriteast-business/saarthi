@@ -46,6 +46,11 @@ SCHEMA = [
     """CREATE TABLE IF NOT EXISTS push (
         endpoint TEXT PRIMARY KEY, user_id BIGINT NOT NULL, sub TEXT NOT NULL, created BIGINT NOT NULL)""",
     """CREATE TABLE IF NOT EXISTS settings (k TEXT PRIMARY KEY, v TEXT NOT NULL)""",
+    # Kaagaz (bills, renewals) and Vachan (promises): one line per item, never the email itself
+    """CREATE TABLE IF NOT EXISTS life (
+        id {pk}, user_id BIGINT NOT NULL, msg_id TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL,
+        amount TEXT, due TEXT, who TEXT, status TEXT NOT NULL DEFAULT 'open', created BIGINT NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS life_seen (msg_id TEXT PRIMARY KEY, user_id BIGINT NOT NULL, created BIGINT NOT NULL)""",
 ]
 
 
@@ -255,3 +260,43 @@ def setting(k: str) -> str | None:
 def set_setting(k: str, v: str) -> None:
     q("DELETE FROM settings WHERE k = ?", (k,), fetch=False)
     q("INSERT INTO settings (k, v) VALUES (?, ?)", (k, v), fetch=False)
+
+
+# ------------------------------------------------------------------ Kaagaz + Vachan
+
+def seen_ids(uid: int, ids: list[str]) -> set[str]:
+    if not ids:
+        return set()
+    marks = ",".join("?" * len(ids))
+    rows = q(f"SELECT msg_id FROM life_seen WHERE user_id = ? AND msg_id IN ({marks})", (uid, *ids))
+    return {r["msg_id"] for r in rows}
+
+
+def mark_scanned(uid: int, ids: list[str]) -> None:
+    for i in ids:
+        q("DELETE FROM life_seen WHERE msg_id = ?", (i,), fetch=False)
+        q("INSERT INTO life_seen (msg_id, user_id, created) VALUES (?, ?, ?)", (i, uid, now()), fetch=False)
+
+
+def add_life(uid: int, it: dict) -> bool:
+    dup = q("SELECT id FROM life WHERE user_id = ? AND lower(title) = lower(?) AND coalesce(due, '') = coalesce(?, '')",
+            (uid, it["title"], it.get("due")), one=True)
+    if dup:
+        return False
+    q("""INSERT INTO life (user_id, msg_id, kind, title, amount, due, who, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+      (uid, it["msg_id"], it["kind"], it["title"][:160], (it.get("amount") or None), it.get("due"), (it.get("who") or None), now()),
+      fetch=False)
+    return True
+
+
+def life(uid: int, status: str = "open") -> list[dict]:
+    return q("""SELECT id, msg_id, kind, title, amount, due, who, status FROM life WHERE user_id = ? AND status = ?
+                ORDER BY CASE WHEN due IS NULL THEN 1 ELSE 0 END, due, id""", (uid, status))
+
+
+def set_life(uid: int, lid: int, status: str) -> None:
+    q("UPDATE life SET status = ? WHERE id = ? AND user_id = ?", (status, lid, uid), fetch=False)
+
+
+def get_life(uid: int, lid: int) -> dict | None:
+    return q("SELECT * FROM life WHERE id = ? AND user_id = ?", (lid, uid), one=True)

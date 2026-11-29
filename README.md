@@ -30,6 +30,19 @@ do now, a one-tap **Call 1930**, a ready-to-paste report for cybercrime.gov.in, 
 - On an Android phone (after deploying to Render): open your SAARTHI address in Chrome, menu > **Install app**.
   Then in WhatsApp/SMS, long-press a message > **Share** > **SAARTHI** and Kavach checks it straight away.
 
+## Kaagaz, Vachan and the morning Brief (v0.6)
+
+- **Connect Google** (owner only): a 5-step wizard inside SAARTHI (Kaagaz & Vachan panel). It uses a Google Cloud
+  project in *Personal mode*, so only your own Google account can connect, with no "unverified app" warning and no
+  weekly logout. The Client ID/secret and login token are stored encrypted (key derived from `SAARTHI_PASSCODE`, plus
+  `TOKEN_SECRET` if you set one; changing the passcode means connecting Google again).
+- **Kaagaz:** reads recent Gmail (read-only) and lists bills and renewals with amount and due date.
+  **Vachan:** promises you made in sent mail, and promises others made to you.
+  OTP codes, account/card/phone numbers and links are masked before the AI sees an email; only one line per item is kept.
+- **Add to calendar** (only when you press it): an all-day event with reminders 7, 3 and 1 days before.
+- **Today** shows your real Google Calendar. **Brief me** (or press B) speaks the morning paragraph: calendar,
+  money due, promises, family alerts, weather.
+
 ## Voice (v0.5)
 
 - **Whisper listening.** Tap the mic and talk; SAARTHI records a short clip, stops by itself about a second after you

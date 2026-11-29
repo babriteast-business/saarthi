@@ -231,7 +231,7 @@ body[data-state="error"] .state{color:var(--err)}
 .login input,.fam-add input{flex:1;min-width:120px;height:36px;padding:0 10px;background:var(--deck);border:1px solid var(--cyan-line-2);color:var(--ink);font:inherit}
 .login input:focus,.fam-add input:focus{border-color:var(--cyan);outline:none}
 .login .msg-err{color:var(--err);font-size:13px;margin:0;min-height:1em}
-.panel-family .sub{margin:16px 0 6px;font:600 11px var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--ink-2)}
+.panel .sub{margin:16px 0 6px;font:600 11px var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--ink-2)}
 .fam-add{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
 .fam-add input{min-width:0;flex:1 1 110px}
 .btn-wide{width:100%;margin-top:10px}
@@ -249,3 +249,46 @@ body[data-state="error"] .state{color:var(--err)}
 [hidden]{display:none!important}
 .kavach-out .kv-told{margin:8px 0 0;padding:6px 8px;background:var(--cyan-wash);font-size:14px}
 @media (max-width:820px){#chip-user{order:-1}}
+
+/* v0.6: Kaagaz & Vachan, Connect Google wizard, Brief */
+.life-pitch{margin:0 0 4px;color:var(--ink-2);font-size:14px}
+.life-bar{display:flex;align-items:center;gap:10px}
+.life-bar span{font:400 11.5px var(--mono);color:var(--ink-3)}
+.life{list-style:none;margin:0;padding:0;display:grid;gap:6px}
+.life li{background:var(--deck);border-left:3px solid var(--cyan-line-2);padding:8px 10px;font-size:13.5px}
+.life li.soon{border-left-color:var(--saffron)}
+.life li.late{border-left-color:var(--err)}
+.life li b{display:block;color:var(--ink);font-weight:500}
+.life li .meta{color:var(--ink-2);font:400 12px var(--mono)}
+.life li .acts{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}
+.life li .acts button{background:none;border:1px solid var(--cyan-line-2);color:var(--ink-2);font-size:12px;padding:3px 8px}
+.life li .acts button.cal{border-color:var(--saffron-line);color:var(--saffron)}
+.life li.empty{border-left-color:var(--cyan-line);color:var(--ink-3)}
+.wizard{position:fixed;inset:0;z-index:60;background:rgba(2,4,9,.78);backdrop-filter:blur(6px);display:flex;justify-content:center;align-items:center;padding:16px}
+.wz-box{position:relative;width:min(640px,100%);max-height:92vh;overflow:auto;background:linear-gradient(180deg,var(--panel-2),var(--panel));border:1px solid var(--cyan-line-2);box-shadow:0 0 0 1px rgba(92,225,255,.06),0 30px 90px rgba(0,0,0,.7),0 0 60px rgba(92,225,255,.08);padding:22px 24px}
+.wz-box::before,.wz-box::after{content:"";position:absolute;width:18px;height:18px;border:2px solid var(--saffron)}
+.wz-box::before{top:-1px;left:-1px;border-right:none;border-bottom:none}
+.wz-box::after{bottom:-1px;right:-1px;border-left:none;border-top:none}
+.wz-x{position:absolute;top:10px;right:12px;background:none;border:none;color:var(--ink-3);font-size:22px}
+.wz-kicker{margin:0;font:500 11px var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--saffron)}
+.wz-rail{list-style:none;display:grid;grid-template-columns:repeat(5,1fr);gap:6px;margin:12px 0 16px;padding:0}
+.wz-rail li{height:4px;background:var(--cyan-line)}
+.wz-rail li.done{background:var(--cyan)}
+.wz-rail li.on{background:var(--saffron);box-shadow:0 0 12px var(--saffron)}
+.wz-box h2{margin:0 0 10px;font:600 21px var(--ui);letter-spacing:.02em}
+.wz-body{color:var(--ink-2);font-size:15px}
+.wz-body ol{padding-left:20px;margin:8px 0}
+.wz-body li{margin:5px 0}
+.wz-body b{color:var(--ink)}
+.wz-body a.btn{display:inline-block;text-decoration:none;margin:6px 0}
+.wz-copy{display:flex;gap:8px;margin:8px 0}
+.wz-copy code{flex:1;min-width:0;overflow:auto;white-space:nowrap;background:var(--void);border:1px solid var(--cyan-line-2);padding:8px 10px;font:400 13px var(--mono);color:var(--cyan)}
+.wz-body input{width:100%;height:38px;margin:4px 0 10px;padding:0 10px;background:var(--void);border:1px solid var(--cyan-line-2);color:var(--ink);font:400 14px var(--mono)}
+.wz-body .ok{color:var(--ok)} .wz-body .err{color:var(--err)}
+.wz-foot{display:flex;justify-content:space-between;margin-top:18px}
+.brief-card .facts{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.brief-card .facts span{font:400 11.5px var(--mono);color:var(--ink-2);border:1px solid var(--cyan-line);padding:2px 7px}
+@media (max-width:820px){.panel-life{order:0}}
+.wz-body a.btn{line-height:34px;color:var(--ink)} .wz-body a.btn.go{color:#1A1000}
+.linkish{background:none;border:none;padding:0;color:var(--cyan);text-decoration:underline;font-size:inherit}
+.wz-body label{display:block;margin-top:10px;color:var(--ink);font-size:14px}

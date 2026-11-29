@@ -28,6 +28,8 @@ from starlette.concurrency import run_in_threadpool  # noqa: E402
 
 import brain  # noqa: E402
 import ears  # noqa: E402
+import google_link  # noqa: E402
+import life  # noqa: E402
 import kavach  # noqa: E402
 import push  # noqa: E402
 import store  # noqa: E402
@@ -402,6 +404,129 @@ def push_test(user: dict = Depends(owner_only)):
     need_db()
     n = push.send_to_owner("SAARTHI alerts are on", "Kavach will tell you here when family gets a risky message.")
     return {"sent": n}
+
+
+# ------------------------------------------------------------------ Google: wizard, Kaagaz, Vachan, Brief
+
+def _gerr(e: Exception):
+    raise HTTPException(400 if isinstance(e, google_link.GoogleError) else 502, str(e)[:300])
+
+
+@app.get("/api/google/status")
+def google_status(user: dict = Depends(owner_only)):
+    need_db()
+    return {**google_link.status(), "scanned": int(store.setting("life_scanned") or 0)}
+
+
+class GoogleCfgIn(BaseModel):
+    client_id: str = Field(pattern=r"^[\w.-]+\.apps\.googleusercontent\.com$", max_length=200)
+    client_secret: str = Field(min_length=10, max_length=200)
+
+
+@app.post("/api/google/config")
+def google_config(body: GoogleCfgIn, user: dict = Depends(owner_only)):
+    need_db()
+    google_link.save_config(body.client_id, body.client_secret)
+    return google_link.status()
+
+
+class GoogleStartIn(BaseModel):
+    origin: str = Field(max_length=200)
+
+
+@app.post("/api/google/start")
+def google_start(body: GoogleStartIn, user: dict = Depends(owner_only)):
+    need_db()
+    o = body.origin.rstrip("/")
+    if not (o.startswith("https://") or o.startswith("http://localhost") or o.startswith("http://127.0.0.1")):
+        raise HTTPException(400, "Google needs an https address (or localhost)")
+    try:
+        return {"url": google_link.start(f"{o}/oauth/google/callback")}
+    except Exception as e:
+        _gerr(e)
+
+
+@app.get("/oauth/google/callback")
+async def google_callback(code: str = "", state: str = "", error: str = ""):
+    """Google sends you back here after you allow access. Protected by the one-time `state` SAARTHI created."""
+    if error:
+        return RedirectResponse(f"/?google=error&why={error[:60]}", status_code=303)
+    try:
+        await google_link.finish(code, state)
+    except Exception as e:
+        log.warning("google connect failed: %s", e)
+        return RedirectResponse("/?google=error&why=" + str(e)[:80].replace(" ", "+"), status_code=303)
+    return RedirectResponse("/?google=connected", status_code=303)
+
+
+@app.post("/api/google/disconnect")
+async def google_disconnect(user: dict = Depends(owner_only)):
+    need_db()
+    await google_link.disconnect()
+    return google_link.status()
+
+
+@app.post("/api/life/scan")
+async def life_scan(user: dict = Depends(owner_only)):
+    need_db()
+    try:
+        r = await life.scan(user["id"])
+    except Exception as e:
+        _gerr(e)
+    return {**r, "items": await run_in_threadpool(store.life, user["id"])}
+
+
+@app.get("/api/life")
+def life_list(user: dict = Depends(owner_only)):
+    need_db()
+    return {"items": store.life(user["id"]), "scanned": int(store.setting("life_scanned") or 0)}
+
+
+class LifeIn(BaseModel):
+    status: str = Field(pattern="^(open|done|dismissed)$")
+
+
+@app.post("/api/life/{lid}")
+def life_update(lid: int, body: LifeIn, user: dict = Depends(owner_only)):
+    need_db()
+    store.set_life(user["id"], lid, body.status)
+    return {"items": store.life(user["id"])}
+
+
+@app.post("/api/life/{lid}/calendar")
+async def life_to_calendar(lid: int, user: dict = Depends(owner_only)):
+    """Runs only when you press Add to calendar (SAARTHI never writes to Google on its own)."""
+    need_db()
+    it = await run_in_threadpool(store.get_life, user["id"], lid)
+    if not it or not it["due"]:
+        raise HTTPException(400, "This item has no due date")
+    label = {"bill": "Pay", "renewal": "Renew", "promise_mine": "Promised", "promise_theirs": "Follow up"}.get(it["kind"], "Due")
+    title = f"{label}: {it['title']}" + (f" ({it['amount']})" if it["amount"] else "")
+    try:
+        link = await google_link.add_event(title, it["due"], "Added by SAARTHI from your Gmail. Reminders 7, 3 and 1 days before.")
+    except Exception as e:
+        _gerr(e)
+    return {"ok": True, "link": link}
+
+
+@app.get("/api/calendar")
+async def calendar_today(user: dict = Depends(owner_only)):
+    need_db()
+    if not google_link.status()["connected"]:
+        return {"connected": False, "events": []}
+    try:
+        return {"connected": True, "events": await google_link.events(1)}
+    except Exception as e:
+        _gerr(e)
+
+
+class BriefIn(BaseModel):
+    lang: str = "hinglish"
+
+
+@app.post("/api/brief")
+async def brief(body: BriefIn, user: dict = Depends(current_user)):
+    return await life.brief(user, body.lang)
 
 
 # ------------------------------------------------------------------ app install bits
